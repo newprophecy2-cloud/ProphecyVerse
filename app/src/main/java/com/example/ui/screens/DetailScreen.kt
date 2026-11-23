@@ -223,8 +223,12 @@ fun DetailScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
                             ) {
+                                val effectivePoster = item.posterUrl
+                                    ?.takeUnless { com.example.data.repository.isBlockedPosterUrl(it) }
+                                    ?: item.bannerUrl?.takeIf { it.isNotBlank() }
+                                    ?: item.posterUrl
                                 AsyncImage(
-                                    model = item.posterUrl,
+                                    model = effectivePoster,
                                     contentDescription = item.preferredTitle,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

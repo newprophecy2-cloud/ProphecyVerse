@@ -19,7 +19,7 @@ interface AnimeDao {
     @Query("SELECT * FROM anime_entries WHERE isPopular = 1 ORDER BY score DESC, updatedAt DESC LIMIT 20")
     fun observePopular(): Flow<List<AnimeEntry>>
 
-    @Query("SELECT * FROM anime_entries WHERE (mediaCategory = 'KDRAMA' OR genres LIKE '%Drama%') ORDER BY score DESC, updatedAt DESC LIMIT 20")
+    @Query("SELECT * FROM anime_entries WHERE mediaCategory = 'KDRAMA' ORDER BY score DESC, updatedAt DESC LIMIT 20")
     fun observeKDramas(): Flow<List<AnimeEntry>>
 
     @Query("SELECT * FROM anime_entries WHERE (mediaCategory = 'MOVIE' OR UPPER(format) = 'MOVIE' OR UPPER(format) = 'FILM') ORDER BY isPopular DESC, score DESC, updatedAt DESC LIMIT 20")
@@ -54,6 +54,17 @@ interface AnimeDao {
 
     @Query("SELECT * FROM anime_entries WHERE aniListId = :aniListId LIMIT 1")
     suspend fun getAnimeByAniListId(aniListId: Int): AnimeEntry?
+
+    @Query("""
+        SELECT * FROM anime_entries
+        WHERE posterUrl IS NOT NULL AND posterUrl != ''
+          AND (LOWER(preferredTitle) = LOWER(:title)
+               OR LOWER(titleEnglish) = LOWER(:title)
+               OR LOWER(titleRomaji) = LOWER(:title))
+        ORDER BY aniListId DESC, score DESC, updatedAt DESC
+        LIMIT 10
+    """)
+    suspend fun findArtworkCandidatesByTitle(title: String): List<AnimeEntry>
 
     @Query("""
         SELECT DISTINCT a.* FROM anime_entries a

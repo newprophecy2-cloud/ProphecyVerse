@@ -73,6 +73,37 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal fun isValidPlaybackUrl(value: String): Boolean = SafePlaybackHeaders.isValidStreamUrl(value)
 
+internal fun isBlockedPosterUrl(url: String?): Boolean {
+    val lower = url?.trim()?.lowercase() ?: return true
+    if (lower.isEmpty()) return true
+    return lower.contains("://anizone.to/") || lower.contains("://www.anizone.to/")
+}
+
+internal fun preferReliablePosterUrl(incoming: String?, existing: String?, fallback: String? = null): String? {
+    val cleanIncoming = incoming?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanExisting = existing?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanFallback = fallback?.trim()?.takeIf { it.isNotEmpty() }
+    val candidates = listOfNotNull(cleanIncoming, cleanFallback, cleanExisting)
+    // Prefer any known-reliable CDN URL (e.g. s4.anilist.co, pbcdn.aoneroom.com) over Cloudflare-403 hosts.
+    candidates.firstOrNull { !isBlockedPosterUrl(it) }?.let { return it }
+    return candidates.firstOrNull()
+}
+
+internal fun sanitizeSynopsisHtml(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return trimmed
+        .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+        .replace(Regex("""</?(?:i|b|em|strong|p|div|span)[^>]*>""", RegexOption.IGNORE_CASE), "")
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
+        .takeIf { it.isNotEmpty() }
+}
+
 internal fun uniqueAniListMedia(items: List<AniListMedia>): List<AniListMedia> = items.distinctBy { it.id }
 
 /** Map only explicit backend media types; unknown values remain unclassified. */
@@ -240,9 +271,14 @@ class AnimeRepository(
                 animeDao.upsertAnime(source.copy(
                     id = canonicalId,
                     aniListId = canonicalId.removePrefix("anilist_").toIntOrNull() ?: source.aniListId,
+                    backendAnimeId = null,
                     preferredTitle = title,
                     titleEnglish = source.canonicalTitle ?: source.titleEnglish,
                     titleRomaji = source.canonicalTitle ?: source.titleRomaji,
+                    year = null,
+                    season = null,
+                    status = null,
+                    episodeCount = null,
                     canonicalAnimeId = null,
                     canonicalTitle = null,
                     canonicalSeasonNumber = null,
@@ -250,6 +286,7 @@ class AnimeRepository(
                     isTrending = false,
                     isSeasonal = false,
                     isPopular = false,
+                    metadataCompleteness = "UNKNOWN",
                     updatedAt = System.currentTimeMillis()
                 ))
             }
@@ -373,34 +410,46 @@ class AnimeRepository(
             }
 
             val reqStarted = MonotonicMetrics.nowMs()
-            try {
-                val cal = Calendar.getInstance()
-                val year = cal.get(Calendar.YEAR)
-                val month = cal.get(Calendar.MONTH)
-                val season = when (month) {
-                    11, 0, 1 -> "WINTER"
-                    2, 3, 4 -> "SPRING"
-                    5, 6, 7 -> "SUMMER"
-                    else -> "FALL"
+            coroutineScope {
+                // Run fast pre-hydrated V3 catalog/home (bounded 4.5s cap) concurrently with AniList DISCOVERY_FEEDS:
+                // - If V3 returns a complete multi-section Home (trending + seasonal + >=15 items), return immediately (~300-500ms).
+                // - If V3 returns partial warm items (e.g. popular + movies only), merge its canonical backendAnimeId,
+                //   CatalogMapping, session bindings, and movie primaryEpisodeId into the full AniList Home catalog!
+                // - If AniList fails/rate-limits while V3 returned items, fall back gracefully to V3 items.
+                val v3Deferred = async { fetchV3CatalogHomeSnapshot(reqStarted) }
+                val aniDeferred = async { fetchAniListHomeResponse(reqStarted) }
+
+                val v3Snapshot = v3Deferred.await()
+                if (v3Snapshot != null && v3Snapshot.isComplete) {
+                    aniDeferred.cancel()
+                    return@coroutineScope persistV3HomeSnapshot(v3Snapshot)
                 }
 
-                val request = AniListGraphQLRequest(
-                    query = AniListQueries.DISCOVERY_FEEDS,
-                    variables = mapOf("season" to season, "seasonYear" to year)
-                )
-                val response = postAniListDiscoveryWithRetry(request)
-                MonotonicMetrics.recordDuration("anilist_request_ms", reqStarted, "op=home_feeds status=${response.code()}")
+                val aniOutcome = aniDeferred.await()
+                if (aniOutcome.isFailure) {
+                    if (v3Snapshot != null && v3Snapshot.allItems.isNotEmpty()) {
+                        return@coroutineScope persistV3HomeSnapshot(v3Snapshot)
+                    }
+                    return@coroutineScope Result.failure(aniOutcome.exceptionOrNull()!!)
+                }
 
+                val response = aniOutcome.getOrThrow()
                 if (!response.isSuccessful) {
                     val errBody = runCatching { response.errorBody()?.string() }.getOrNull()
                     Log.w("AnimeRepository", httpFailureDiagnostic("anilist_home", response.code(), response.headers()["X-Request-ID"], errBody))
-                    return@withLock Result.failure(IllegalStateException("AniList home feeds failed: HTTP ${response.code()}"))
+                    if (v3Snapshot != null && v3Snapshot.allItems.isNotEmpty()) {
+                        return@coroutineScope persistV3HomeSnapshot(v3Snapshot)
+                    }
+                    return@coroutineScope Result.failure(IllegalStateException("AniList home feeds failed: HTTP ${response.code()}"))
                 }
 
                 val body = response.body()
                 if (body == null) {
                     Log.w("AnimeRepository", "AniList home feeds returned null HTTP body")
-                    return@withLock Result.failure(IllegalStateException("AniList home feeds returned empty body"))
+                    if (v3Snapshot != null && v3Snapshot.allItems.isNotEmpty()) {
+                        return@coroutineScope persistV3HomeSnapshot(v3Snapshot)
+                    }
+                    return@coroutineScope Result.failure(IllegalStateException("AniList home feeds returned empty body"))
                 }
 
                 val gqlErrors = body.errors.orEmpty().filter { !it.message.isNullOrBlank() || it.status != null }
@@ -413,7 +462,10 @@ class AnimeRepository(
                 val data = body.data
                 if (data == null) {
                     Log.w("AnimeRepository", "AniList home feeds returned null data; errors=[$gqlErrorSummary]")
-                    return@withLock Result.failure(
+                    if (v3Snapshot != null && v3Snapshot.allItems.isNotEmpty()) {
+                        return@coroutineScope persistV3HomeSnapshot(v3Snapshot)
+                    }
+                    return@coroutineScope Result.failure(
                         IllegalStateException(
                             if (gqlErrorSummary.isNotBlank()) "AniList GraphQL errors: $gqlErrorSummary"
                             else "AniList home feeds returned empty data"
@@ -438,7 +490,10 @@ class AnimeRepository(
                         "AnimeRepository",
                         "AniList home feeds contained zero valid media items; preserving cached catalog. errors=[$gqlErrorSummary]"
                     )
-                    return@withLock Result.failure(
+                    if (v3Snapshot != null && v3Snapshot.allItems.isNotEmpty()) {
+                        return@coroutineScope persistV3HomeSnapshot(v3Snapshot)
+                    }
+                    return@coroutineScope Result.failure(
                         IllegalStateException(
                             if (gqlErrorSummary.isNotBlank()) "AniList home feeds unavailable: $gqlErrorSummary"
                             else "AniList home feeds returned zero media items"
@@ -455,13 +510,20 @@ class AnimeRepository(
                 val popularIds = popularMedia.map { it.id }.toSet()
                 val movieIds = movieMedia.map { it.id }.toSet()
 
+                val v3ByAniListId = v3Snapshot?.allItems
+                    ?.mapNotNull { item -> item.anilistId?.takeIf { it > 0 }?.let { it to item } }
+                    ?.toMap()
+                    .orEmpty()
+
                 val entriesToUpsert = mutableListOf<AnimeEntry>()
                 val aliasesToInsert = mutableListOf<AnimeAlias>()
+                val mappingsToUpsert = mutableListOf<CatalogMapping>()
 
                 for (m in allMedia) {
                     val existing = animeDao.getAnimeByAniListId(m.id)
                         ?: animeDao.getAnimeById("anilist_${m.id}")
                     val mapping = animeDao.getMappingForAniList(m.id)
+                    val v3Match = v3ByAniListId[m.id]
                     val preferredTitle = m.title?.english?.takeIf { it.isNotBlank() }
                         ?: m.title?.romaji?.takeIf { it.isNotBlank() }
                         ?: m.title?.native?.takeIf { it.isNotBlank() }
@@ -469,11 +531,15 @@ class AnimeRepository(
                         ?: "Anime #${m.id}"
                     val isMovieFormat = m.format.equals("MOVIE", ignoreCase = true) || m.id in movieIds
                     val canonicalInfo = inferShallowCanonicalInfo(m, existing)
+                    val entryId = existing?.id ?: "anilist_${m.id}"
+                    val resolvedBackendId = v3Match?.animeId?.takeIf { it.isNotBlank() }
+                        ?: existing?.backendAnimeId
+                        ?: mapping?.backendAnimeId
 
                     val entry = AnimeEntry(
-                        id = existing?.id ?: "anilist_${m.id}",
+                        id = entryId,
                         aniListId = m.id,
-                        backendAnimeId = existing?.backendAnimeId ?: mapping?.backendAnimeId,
+                        backendAnimeId = resolvedBackendId,
                         canonicalAnimeId = canonicalInfo.canonicalAnimeId ?: existing?.canonicalAnimeId,
                         canonicalTitle = canonicalInfo.canonicalTitle ?: existing?.canonicalTitle,
                         canonicalSeasonNumber = canonicalInfo.canonicalSeasonNumber ?: existing?.canonicalSeasonNumber,
@@ -482,7 +548,7 @@ class AnimeRepository(
                         titleEnglish = m.title?.english ?: existing?.titleEnglish,
                         titleNative = m.title?.native ?: existing?.titleNative,
                         preferredTitle = preferredTitle,
-                        synopsis = m.description ?: existing?.synopsis,
+                        synopsis = sanitizeSynopsisHtml(m.description) ?: existing?.synopsis,
                         year = (m.startDate?.year ?: m.seasonYear)?.toString() ?: existing?.year,
                         season = m.season ?: existing?.season,
                         format = m.format ?: existing?.format,
@@ -504,9 +570,39 @@ class AnimeRepository(
                     )
                     entriesToUpsert += entry
                     collectAliases(entry.id, m, aliasesToInsert)
+                    if (v3Match != null) {
+                        mappingsToUpsert += CatalogMapping(
+                            aniListId = m.id,
+                            backendAnimeId = v3Match.animeId,
+                            confidence = 1.0f
+                        )
+                        val primaryMovieEpId = v3Match.primaryEpisodeId?.trim()?.takeIf { it.isNotEmpty() }
+                        if (isMovieFormat && primaryMovieEpId != null) {
+                            val movieScope = ContentIdentityHelper.scopeKey(
+                                contentKey = ContentIdentityHelper.canonicalContentKey(entryId, entry),
+                                isMovie = true,
+                                seasonNumber = 0,
+                                episodeNumber = 1
+                            )
+                            discoveredBackendEpisodeIds[movieScope] = primaryMovieEpId
+                        }
+                    }
+                }
+
+                // Also persist any V3 pre-hydrated mappings for items not in the current AniList page.
+                v3Snapshot?.allItems.orEmpty().forEach { item ->
+                    val aniId = item.anilistId?.takeIf { it > 0 } ?: return@forEach
+                    if (aniId !in v3ByAniListId || allMedia.none { it.id == aniId }) {
+                        mappingsToUpsert += CatalogMapping(
+                            aniListId = aniId,
+                            backendAnimeId = item.animeId,
+                            confidence = 1.0f
+                        )
+                    }
                 }
 
                 val distinctAliases = aliasesToInsert.distinctBy { it.animeId to it.alias }
+                val distinctMappings = mappingsToUpsert.distinctBy { it.aniListId }
                 val roomStarted = MonotonicMetrics.nowMs()
                 database.withTransaction {
                     if (trendingAuthoritative) animeDao.clearTrendingFlags()
@@ -514,8 +610,13 @@ class AnimeRepository(
                     if (popularAuthoritative) animeDao.clearPopularFlags()
                     if (entriesToUpsert.isNotEmpty()) animeDao.upsertAnimeList(entriesToUpsert)
                     if (distinctAliases.isNotEmpty()) animeDao.insertAliases(distinctAliases)
+                    distinctMappings.forEach { animeDao.upsertMapping(it) }
                 }
-                MonotonicMetrics.recordDuration("room_transaction_ms", roomStarted, "op=home_feeds items=${entriesToUpsert.size}")
+                MonotonicMetrics.recordDuration(
+                    "room_transaction_ms",
+                    roomStarted,
+                    "op=home_feeds items=${entriesToUpsert.size} v3_enriched=${distinctMappings.size}"
+                )
 
                 memoryCache.putHomeSection("home_bundle", entriesToUpsert)
                 entriesToUpsert.forEach { memoryCache.putAnime(it) }
@@ -526,15 +627,234 @@ class AnimeRepository(
                 } else {
                     Result.success(Unit)
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (e: Exception) {
-                metricsTracker.recordApiRequest(false)
-                MonotonicMetrics.recordDuration("anilist_request_ms", reqStarted, "op=home_feeds error=${e::class.simpleName}")
-                Log.w("AnimeRepository", "AniList home feeds exception (${e::class.simpleName}); preserving cached catalog.")
-                Result.failure(e)
             }
         }
+
+    private data class V3CatalogHomeSnapshot(
+        val trending: List<com.example.data.remote.V3HomeCatalogItemDto>,
+        val seasonal: List<com.example.data.remote.V3HomeCatalogItemDto>,
+        val popular: List<com.example.data.remote.V3HomeCatalogItemDto>,
+        val movies: List<com.example.data.remote.V3HomeCatalogItemDto>,
+        val allItems: List<com.example.data.remote.V3HomeCatalogItemDto>
+    ) {
+        val isComplete: Boolean
+            get() = trending.isNotEmpty() && seasonal.isNotEmpty() && allItems.size >= 15
+    }
+
+    private suspend fun fetchAniListHomeResponse(reqStarted: Long): Result<Response<AniListGraphQLResponse>> {
+        return try {
+            val cal = Calendar.getInstance()
+            val year = cal.get(Calendar.YEAR)
+            val month = cal.get(Calendar.MONTH)
+            val season = when (month) {
+                11, 0, 1 -> "WINTER"
+                2, 3, 4 -> "SPRING"
+                5, 6, 7 -> "SUMMER"
+                else -> "FALL"
+            }
+            val request = AniListGraphQLRequest(
+                query = AniListQueries.DISCOVERY_FEEDS,
+                variables = mapOf("season" to season, "seasonYear" to year)
+            )
+            val response = postAniListDiscoveryWithRetry(request)
+            MonotonicMetrics.recordDuration("anilist_request_ms", reqStarted, "op=home_feeds status=${response.code()}")
+            Result.success(response)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            metricsTracker.recordApiRequest(false)
+            MonotonicMetrics.recordDuration("anilist_request_ms", reqStarted, "op=home_feeds error=${e::class.simpleName}")
+            Log.w("AnimeRepository", "AniList home feeds exception (${e::class.simpleName}); preserving cached catalog.")
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun fetchV3CatalogHomeSnapshot(reqStarted: Long): V3CatalogHomeSnapshot? {
+        val resp = runCatching {
+            withTimeout(4_500L) {
+                v3Gateway.getCatalogHome()
+            }
+        }.getOrNull() ?: return null
+        if (!resp.isSuccessful) return null
+        val sections = resp.body()?.sections ?: return null
+
+        val trendingItems = sections.trending.filter { it.animeId.isNotBlank() }.distinctBy { it.animeId }
+        val seasonalItems = sections.seasonal.filter { it.animeId.isNotBlank() }.distinctBy { it.animeId }
+        val popularItems = sections.popular.filter { it.animeId.isNotBlank() }.distinctBy { it.animeId }
+        val movieItems = sections.movies.filter { it.animeId.isNotBlank() }.distinctBy { it.animeId }
+        val allItems = (trendingItems + seasonalItems + popularItems + movieItems).distinctBy { it.animeId }
+        if (allItems.isEmpty()) return null
+
+        MonotonicMetrics.recordDuration(
+            "backend_home_ms",
+            reqStarted,
+            "op=catalog_home status=${resp.code()} items=${allItems.size} trending=${trendingItems.size} seasonal=${seasonalItems.size}"
+        )
+        metricsTracker.recordApiRequest(true)
+        return V3CatalogHomeSnapshot(trendingItems, seasonalItems, popularItems, movieItems, allItems)
+    }
+
+    private fun resolveV3HomeMediaCategory(
+        item: com.example.data.remote.V3HomeCatalogItemDto,
+        isMovie: Boolean
+    ): String {
+        if (isMovie) return "MOVIE"
+        val upperFmt = item.format?.trim()?.uppercase()
+        if (item.anilistId != null || upperFmt in setOf("TV", "TV_SHORT", "OVA", "ONA", "SPECIAL", "MUSIC")) {
+            return "ANIME"
+        }
+        return backendMediaCategory(item.mediaType) ?: "ANIME"
+    }
+
+    private suspend fun persistV3HomeSnapshot(snapshot: V3CatalogHomeSnapshot): Result<Unit> {
+        val trendingIds = snapshot.trending.map { it.animeId }.toSet()
+        val seasonalIds = snapshot.seasonal.map { it.animeId }.toSet()
+        val popularIds = snapshot.popular.map { it.animeId }.toSet()
+        val movieIds = snapshot.movies.map { it.animeId }.toSet()
+
+        val entriesToUpsert = mutableListOf<AnimeEntry>()
+        val aliasesToInsert = mutableListOf<AnimeAlias>()
+        val mappingsToUpsert = mutableListOf<CatalogMapping>()
+        val now = System.currentTimeMillis()
+
+        for (item in snapshot.allItems) {
+            val aniId = item.anilistId?.takeIf { it > 0 }
+            val existing = aniId?.let { animeDao.getAnimeByAniListId(it) ?: animeDao.getAnimeById("anilist_$it") }
+                ?: animeDao.getAnimeByBackendId(item.animeId)
+                ?: animeDao.getAnimeById(item.animeId)
+            val entryId = existing?.id ?: aniId?.let { "anilist_$it" } ?: item.animeId
+            val preferredTitle = item.titleEnglish?.takeIf { it.isNotBlank() }
+                ?: item.title.takeIf { it.isNotBlank() }
+                ?: item.titleRomaji?.takeIf { it.isNotBlank() }
+                ?: existing?.preferredTitle
+                ?: "Anime #${item.animeId}"
+            val isMovie = item.mediaType.equals("movie", ignoreCase = true) ||
+                item.format.equals("MOVIE", ignoreCase = true) ||
+                item.animeId in movieIds
+            val resolvedCategory = resolveV3HomeMediaCategory(item, isMovie)
+            val resolvedFormat = when {
+                isMovie -> "MOVIE"
+                !item.format.isNullOrBlank() -> item.format
+                else -> formatForBackendCategory(resolvedCategory, item.mediaType, existing?.format)
+            }
+            val knownEps = if (isMovie) {
+                1
+            } else {
+                item.verifiedEpisodes?.takeIf { it > 0 }
+                    ?: item.totalEpisodes?.takeIf { it > 0 }
+                    ?: existing?.episodeCount
+            }
+            val poster = preferReliablePosterUrl(
+                incoming = item.posterUrl,
+                existing = existing?.posterUrl,
+                fallback = item.posterFallbackUrl
+            )
+            val entry = AnimeEntry(
+                id = entryId,
+                aniListId = aniId ?: existing?.aniListId,
+                backendAnimeId = item.animeId,
+                canonicalAnimeId = if (isMovie) null else existing?.canonicalAnimeId,
+                canonicalTitle = if (isMovie) null else existing?.canonicalTitle,
+                canonicalSeasonNumber = if (isMovie) null else existing?.canonicalSeasonNumber,
+                cumulativeEpisodeOffset = if (isMovie) null else existing?.cumulativeEpisodeOffset,
+                titleRomaji = item.titleRomaji?.takeIf { it.isNotBlank() } ?: existing?.titleRomaji,
+                titleEnglish = item.titleEnglish?.takeIf { it.isNotBlank() } ?: existing?.titleEnglish,
+                titleNative = existing?.titleNative,
+                preferredTitle = preferredTitle,
+                synopsis = sanitizeSynopsisHtml(item.description) ?: existing?.synopsis,
+                year = item.year?.toString() ?: existing?.year,
+                season = existing?.season,
+                format = resolvedFormat,
+                status = item.status?.takeIf { it.isNotBlank() } ?: existing?.status,
+                genres = item.genres?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: existing?.genres.orEmpty(),
+                score = item.score ?: existing?.score,
+                episodeCount = knownEps,
+                duration = existing?.duration,
+                studios = existing?.studios,
+                posterUrl = poster,
+                bannerUrl = item.bannerUrl?.takeIf { it.isNotBlank() } ?: existing?.bannerUrl,
+                isPlayable = true,
+                isTrending = item.animeId in trendingIds,
+                isSeasonal = item.animeId in seasonalIds,
+                isPopular = item.animeId in popularIds,
+                mediaCategory = resolvedCategory,
+                metadataCompleteness = existing?.metadataCompleteness ?: "UNKNOWN",
+                updatedAt = now
+            )
+            entriesToUpsert += entry
+            collectBackendAliases(
+                animeId = entryId,
+                titles = listOf(preferredTitle, item.title, item.titleEnglish, item.titleRomaji),
+                alternativeTitles = null,
+                out = aliasesToInsert
+            )
+            aniId?.let { id ->
+                mappingsToUpsert += CatalogMapping(aniListId = id, backendAnimeId = item.animeId, confidence = 1.0f)
+            }
+            val primaryMovieEpId = item.primaryEpisodeId?.trim()?.takeIf { it.isNotEmpty() }
+            if (isMovie && primaryMovieEpId != null) {
+                val movieScope = ContentIdentityHelper.scopeKey(
+                    contentKey = ContentIdentityHelper.canonicalContentKey(entryId, entry),
+                    isMovie = true,
+                    seasonNumber = 0,
+                    episodeNumber = 1
+                )
+                discoveredBackendEpisodeIds[movieScope] = primaryMovieEpId
+            }
+        }
+
+        val distinctEntries = entriesToUpsert.distinctBy { it.id }
+        val distinctAliases = aliasesToInsert.distinctBy { it.animeId to it.alias }
+        val roomStarted = MonotonicMetrics.nowMs()
+        database.withTransaction {
+            if (snapshot.trending.isNotEmpty()) animeDao.clearTrendingFlags()
+            if (snapshot.seasonal.isNotEmpty()) animeDao.clearSeasonalFlags()
+            if (snapshot.popular.isNotEmpty()) animeDao.clearPopularFlags()
+            if (distinctEntries.isNotEmpty()) animeDao.upsertAnimeList(distinctEntries)
+            if (distinctAliases.isNotEmpty()) animeDao.insertAliases(distinctAliases)
+            mappingsToUpsert.distinctBy { it.aniListId }.forEach { animeDao.upsertMapping(it) }
+        }
+        MonotonicMetrics.recordDuration("room_transaction_ms", roomStarted, "op=home_feeds_v3 items=${distinctEntries.size}")
+
+        memoryCache.putHomeSection("home_bundle", distinctEntries)
+        distinctEntries.forEach { memoryCache.putAnime(it) }
+        lastHomeRefreshTimestamp = System.currentTimeMillis()
+        return Result.success(Unit)
+    }
+
+    private suspend fun resolveReliableArtwork(
+        incomingPoster: String?,
+        existingPoster: String?,
+        incomingBanner: String?,
+        existingBanner: String?,
+        title: String,
+        year: String?
+    ): Pair<String?, String?> {
+        var poster = preferReliablePosterUrl(incomingPoster, existingPoster)
+        var banner = incomingBanner?.trim()?.takeIf { it.isNotEmpty() && !isBlockedPosterUrl(it) }
+            ?: existingBanner?.trim()?.takeIf { it.isNotEmpty() && !isBlockedPosterUrl(it) }
+        if (isBlockedPosterUrl(poster) && title.isNotBlank()) {
+            val targetYear = year?.trim()?.toIntOrNull()
+            val normTitle = TitleMatcher.normalize(title)
+            val candidates = runCatching { animeDao.findArtworkCandidatesByTitle(title.trim()) }.getOrDefault(emptyList())
+            val match = candidates.firstOrNull { cand ->
+                val candPoster = cand.posterUrl
+                if (isBlockedPosterUrl(candPoster)) return@firstOrNull false
+                val titleMatches = listOfNotNull(cand.preferredTitle, cand.titleEnglish, cand.titleRomaji)
+                    .any { TitleMatcher.normalize(it) == normTitle }
+                if (!titleMatches) return@firstOrNull false
+                val candYear = cand.year?.trim()?.toIntOrNull()
+                targetYear == null || candYear == null || kotlin.math.abs(targetYear - candYear) <= 1
+            }
+            if (match != null) {
+                poster = match.posterUrl
+                if (banner.isNullOrBlank() && !isBlockedPosterUrl(match.bannerUrl)) {
+                    banner = match.bannerUrl
+                }
+            }
+        }
+        return poster to banner
+    }
 
     private suspend fun postAniListDiscoveryWithRetry(
         request: AniListGraphQLRequest,
@@ -760,6 +1080,15 @@ class AnimeRepository(
                     val resolvedFormat = formatForBackendCategory(resolvedCategory, item.mediaType, existing?.format)
                     val isMovie = resolvedCategory.equals("MOVIE", ignoreCase = true)
 
+                    val resolvedYear = item.year?.takeIf { it.isNotBlank() } ?: existing?.year
+                    val (resolvedPoster, resolvedBanner) = resolveReliableArtwork(
+                        incomingPoster = item.posterUrl,
+                        existingPoster = existing?.posterUrl,
+                        incomingBanner = item.bannerUrl,
+                        existingBanner = existing?.bannerUrl,
+                        title = preferredTitle,
+                        year = resolvedYear
+                    )
                     entries += AnimeEntry(
                         id = animeId,
                         aniListId = parsedAniListId ?: existing?.aniListId,
@@ -773,7 +1102,7 @@ class AnimeRepository(
                         titleNative = item.titleNative?.takeIf { it.isNotBlank() } ?: existing?.titleNative,
                         preferredTitle = preferredTitle,
                         synopsis = existing?.synopsis,
-                        year = item.year?.takeIf { it.isNotBlank() } ?: existing?.year,
+                        year = resolvedYear,
                         season = existing?.season,
                         format = resolvedFormat,
                         status = item.status?.takeIf { it.isNotBlank() } ?: existing?.status,
@@ -782,8 +1111,8 @@ class AnimeRepository(
                         episodeCount = if (isMovie) 1 else (item.episodeCount?.takeIf { it > 0 } ?: existing?.episodeCount),
                         duration = existing?.duration,
                         studios = existing?.studios,
-                        posterUrl = item.posterUrl?.takeIf { it.isNotBlank() } ?: existing?.posterUrl,
-                        bannerUrl = item.bannerUrl?.takeIf { it.isNotBlank() } ?: existing?.bannerUrl,
+                        posterUrl = resolvedPoster,
+                        bannerUrl = resolvedBanner,
                         isPlayable = true,
                         isTrending = existing?.isTrending ?: false,
                         isSeasonal = existing?.isSeasonal ?: false,
@@ -1101,7 +1430,7 @@ class AnimeRepository(
                         v3Gateway.getDetailsCompat(backendId)
                     }
                 }.getOrNull()
-                if (response?.code() in listOf(404, 410) && animeId.startsWith("anilist_")) {
+                if (response?.code() in listOf(404, 410) && entry != null && entry.preferredTitle.isNotBlank()) {
                     invalidateStaleBackendMapping(animeId, entry, backendId)
                     val retryBackendId = resolveBackendIdForDiscovery(animeId, entry, excludeBackendIds = setOf(backendId))
                     if (retryBackendId != null && retryBackendId != backendId) {
@@ -1421,6 +1750,15 @@ class AnimeRepository(
                     else -> "MISSING_EPISODES"
                 }
 
+                val resolvedDetailYear = details.year?.takeIf { it.isNotBlank() } ?: entry?.year
+                val (detailPoster, detailBanner) = resolveReliableArtwork(
+                    incomingPoster = details.posterUrl,
+                    existingPoster = entry?.posterUrl,
+                    incomingBanner = details.bannerUrl,
+                    existingBanner = entry?.bannerUrl,
+                    title = preferredTitle,
+                    year = resolvedDetailYear
+                )
                 val updatedEntry = (entry ?: AnimeEntry(id = animeId, preferredTitle = preferredTitle)).copy(
                     aniListId = parsedAniListId,
                     backendAnimeId = resolvedBackendId,
@@ -1432,8 +1770,8 @@ class AnimeRepository(
                     titleEnglish = details.titleEnglish?.takeIf { it.isNotBlank() } ?: entry?.titleEnglish,
                     titleNative = details.titleNative?.takeIf { it.isNotBlank() } ?: entry?.titleNative,
                     preferredTitle = preferredTitle,
-                    synopsis = details.description?.takeIf { it.isNotBlank() } ?: entry?.synopsis,
-                    year = details.year?.takeIf { it.isNotBlank() } ?: entry?.year,
+                    synopsis = sanitizeSynopsisHtml(details.description) ?: entry?.synopsis,
+                    year = resolvedDetailYear,
                     season = entry?.season,
                     format = resolvedFormat,
                     status = details.status?.takeIf { it.isNotBlank() } ?: entry?.status,
@@ -1442,8 +1780,8 @@ class AnimeRepository(
                     episodeCount = if (isMovie) 1 else declaredTotalCount,
                     duration = details.durationMinutes?.takeIf { it > 0 } ?: entry?.duration,
                     studios = entry?.studios,
-                    posterUrl = details.posterUrl?.takeIf { it.isNotBlank() } ?: entry?.posterUrl,
-                    bannerUrl = details.bannerUrl?.takeIf { it.isNotBlank() } ?: entry?.bannerUrl,
+                    posterUrl = detailPoster,
+                    bannerUrl = detailBanner,
                     isPlayable = true,
                     mediaCategory = resolvedCategory,
                     metadataCompleteness = metadataCompleteness,
@@ -2171,8 +2509,13 @@ class AnimeRepository(
                 detail = "tier=BACKEND count=${normalizedSources.size} state=${effectiveState.name}"
             )
         }
-        val resultSnapshot = EpisodeSourceSnapshot(
+        val orderedNormalizedSources = orderDtosForPlayback(
             sources = normalizedSources,
+            preferredSourceId = null,
+            preferredProviderId = null
+        )
+        val resultSnapshot = EpisodeSourceSnapshot(
+            sources = orderedNormalizedSources,
             state = effectiveState,
             backendStatus = dedupedDtos.backendStatus,
             errorMessage = effectiveErrorMessage,
@@ -2228,7 +2571,7 @@ class AnimeRepository(
                     return mapped
                 }
             }
-        } else if (!animeId.startsWith("anilist_")) {
+        } else if (!animeId.startsWith("anilist_") && anime == null) {
             return animeId
         }
 
@@ -2260,32 +2603,25 @@ class AnimeRepository(
                 TitleMatcher.hasSequelMarker(baseTitles + aliases)
             )
 
-        for (queryBatch in queries.chunked(2)) {
-            val batchResponses = coroutineScope {
-                queryBatch.map { q ->
-                    async {
-                        runCatching {
-                            withTimeout(SEARCH_PER_QUERY_TIMEOUT_MS) {
-                                v3Gateway.searchCompat(query = q)
-                            }
-                        }.getOrNull()
-                    }
-                }.awaitAll()
-            }
-            for (res in batchResponses) {
-                if (res == null || !res.isSuccessful) continue
-                for (item in res.body()?.results.orEmpty()) {
-                    if (item.id.isBlank() || item.id in excludeBackendIds) continue
-                    val (confidence, score) = TitleMatcher.scoreBackendCandidateForEntry(entry, item, aliases)
-                    if (confidence >= 0.75f && score > bestSelectionScore) {
-                        bestItem = item
-                        bestConfidence = confidence
-                        bestSelectionScore = score
-                    }
+        // Query sequentially so a trailing empty alias search never races or clobbers the winning session.
+        for (q in queries) {
+            val res = runCatching {
+                withTimeout(SEARCH_PER_QUERY_TIMEOUT_MS) {
+                    v3Gateway.searchCompat(query = q)
+                }
+            }.getOrNull()
+            if (res == null || !res.isSuccessful) continue
+            for (item in res.body()?.results.orEmpty()) {
+                if (item.id.isBlank() || item.id in excludeBackendIds) continue
+                val (confidence, score) = TitleMatcher.scoreBackendCandidateForEntry(entry, item, aliases)
+                if (confidence >= 0.75f && score > bestSelectionScore) {
+                    bestItem = item
+                    bestConfidence = confidence
+                    bestSelectionScore = score
                 }
             }
-            // Do not settle early on a seasonCount == null/1 addon-only duplicate when sequel/franchise matching
-            if (bestItem != null && (!expectsMultiSeason || (bestItem!!.seasonCount ?: 0) >= 2) && bestConfidence >= 0.90f) {
+            // Short-circuit as soon as a high-confidence match is found (preserving multi-season preference).
+            if (bestItem != null && (!expectsMultiSeason || (bestItem!!.seasonCount ?: 0) >= 2) && bestConfidence >= 0.85f) {
                 break
             }
         }

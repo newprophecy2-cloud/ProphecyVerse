@@ -559,8 +559,15 @@ fun HeroBanner(
 
                 if (!anime.synopsis.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
+                    val cleanSynopsis = remember(anime.synopsis) {
+                        anime.synopsis
+                            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), " ")
+                            .replace(Regex("""</?[^>]+>"""), "")
+                            .replace(Regex("""\s+"""), " ")
+                            .trim()
+                    }
                     Text(
-                        text = anime.synopsis,
+                        text = cleanSynopsis,
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                         maxLines = 2,

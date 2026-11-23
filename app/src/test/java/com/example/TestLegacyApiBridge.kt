@@ -53,6 +53,9 @@ class LegacyFixtureToV3Adapter(
     private val episodeToAnime = ConcurrentHashMap<String, String>()
     private val cachedDetails = ConcurrentHashMap<String, ProphecyAnimeDetailsResponse>()
 
+    override suspend fun getCatalogHome(): Response<com.example.data.remote.V3CatalogHomeResponse> =
+        Response.error(404, "".toResponseBody(null))
+
     override suspend fun searchAnime(query: String): Response<V3SearchResponse> {
         val resp = legacy.searchAnime(query, 25, null)
         val body = resp.body()

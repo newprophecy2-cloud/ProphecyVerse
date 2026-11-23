@@ -13,7 +13,9 @@ import retrofit2.Response
 
 /**
  * Clean V3 backend gateway wrapping [ProphecyVerseApiService], managing
- * [PvSessionManager] tokens and enforcing Global Episode Integrity Rules.
+ * [PvSessionManager] tokens (including per-resource session binding so concurrent
+ * searches or Home/Search switching never clobber sessions) and enforcing Global
+ * Episode Integrity Rules.
  */
 class V3BackendGateway(
     private val api: ProphecyVerseApiService
@@ -28,6 +30,9 @@ class V3BackendGateway(
             val sid = resp?.takeIf { it.isSuccessful }?.body()?.sessionId
             if (!sid.isNullOrBlank()) {
                 PvSessionManager.updateSessionId(sid)
+                resp.body()?.results.orEmpty().forEach { item ->
+                    PvSessionManager.bindSession(item.animeId, sid)
+                }
                 true
             } else {
                 false
@@ -50,11 +55,46 @@ class V3BackendGateway(
         return first
     }
 
+    suspend fun getCatalogHome(): Response<V3CatalogHomeResponse> {
+        val resp = api.getCatalogHome()
+        val body = resp.body()
+        if (resp.isSuccessful && body != null) {
+            val sid = body.sessionId
+            if (!sid.isNullOrBlank()) {
+                PvSessionManager.updateSessionId(sid, allowOverwriteIfActive = true)
+                val sections = body.sections
+                val allItems = buildList {
+                    sections?.trending?.let(::addAll)
+                    sections?.seasonal?.let(::addAll)
+                    sections?.popular?.let(::addAll)
+                    sections?.movies?.let(::addAll)
+                }
+                allItems.forEach { item ->
+                    PvSessionManager.bindSession(item.animeId, sid)
+                    PvSessionManager.bindSession(item.primaryEpisodeId, sid)
+                }
+            }
+            return resp
+        }
+        return Response.error(resp.code(), resp.errorBody() ?: okhttp3.ResponseBody.create(null, ""))
+    }
+
     suspend fun searchCompat(query: String): Response<ProphecySearchResponse> {
         val resp = api.searchAnime(query)
         val body = resp.body()
         if (resp.isSuccessful && body != null) {
-            PvSessionManager.updateSessionId(body.sessionId)
+            val sid = body.sessionId
+            if (!sid.isNullOrBlank()) {
+                // Always bind every returned anime_id to the exact session that minted it.
+                body.results.forEach { item ->
+                    PvSessionManager.bindSession(item.animeId, sid)
+                }
+                // Avoid overwriting an existing active session when an alias search returns 0 results.
+                PvSessionManager.updateSessionId(
+                    sid,
+                    allowOverwriteIfActive = body.results.isNotEmpty() || PvSessionManager.currentSessionId() == null
+                )
+            }
             return Response.success(V3Mappers.toCompatSearchResponse(body), resp.raw())
         }
         return Response.error(resp.code(), resp.errorBody() ?: okhttp3.ResponseBody.create(null, ""))
@@ -66,8 +106,24 @@ class V3BackendGateway(
         if (!detResp.isSuccessful || detBody == null) {
             return Response.error(detResp.code(), detResp.errorBody() ?: okhttp3.ResponseBody.create(null, ""))
         }
+        val boundSession = PvSessionManager.sessionFor(animeId)
+        PvSessionManager.bindSession(detBody.animeId, boundSession)
+        PvSessionManager.bindSession(detBody.primaryEpisodeId, boundSession)
+
+        // Movies with a resolved primary_episode_id do not need an extra /seasons round-trip.
+        val isMovieWithPrimary = detBody.mediaType.equals("movie", ignoreCase = true) &&
+            !detBody.primaryEpisodeId.isNullOrBlank() &&
+            (detBody.totalSeasons ?: 0) == 0
+        if (isMovieWithPrimary) {
+            return Response.success(
+                V3Mappers.toCompatDetailsResponse(detBody, emptyList()),
+                detResp.raw()
+            )
+        }
+
         val seasonsResp = runCatching { withSessionRetry { api.getAnimeSeasons(animeId) } }.getOrNull()
         val seasons = seasonsResp?.takeIf { it.isSuccessful }?.body()?.seasons.orEmpty()
+        seasons.forEach { PvSessionManager.bindSession(it.seasonId, boundSession) }
         val gate = Semaphore(3)
         val seasonsWithEpisodes = coroutineScope {
             seasons.map { season ->
@@ -79,6 +135,7 @@ class V3BackendGateway(
                             ?.body()
                             ?.episodes
                             .orEmpty()
+                        eps.forEach { PvSessionManager.bindSession(it.episodeId, boundSession) }
                         season to eps
                     }
                 }
@@ -91,6 +148,7 @@ class V3BackendGateway(
     }
 
     suspend fun getEpisodesFlatCompat(animeId: String): Response<List<ProphecyEpisodeDto>> {
+        val boundSession = PvSessionManager.sessionFor(animeId)
         val seasonsResp = withSessionRetry { api.getAnimeSeasons(animeId) }
         val seasonsBody = seasonsResp.body()
         if (!seasonsResp.isSuccessful || seasonsBody == null) {
@@ -100,6 +158,7 @@ class V3BackendGateway(
             val det = runCatching { withSessionRetry { api.getAnimeDetails(animeId) } }.getOrNull()
             val primaryEpId = det?.takeIf { it.isSuccessful }?.body()?.primaryEpisodeId?.takeIf { it.isNotBlank() }
             if (primaryEpId != null) {
+                PvSessionManager.bindSession(primaryEpId, boundSession)
                 return Response.success(
                     listOf(
                         ProphecyEpisodeDto(
@@ -115,6 +174,7 @@ class V3BackendGateway(
                 )
             }
         }
+        seasonsBody.seasons.forEach { PvSessionManager.bindSession(it.seasonId, boundSession) }
         val gate = Semaphore(3)
         val flat = coroutineScope {
             seasonsBody.seasons.map { season ->
@@ -126,6 +186,7 @@ class V3BackendGateway(
                             ?.body()
                             ?.episodes
                             .orEmpty()
+                        eps.forEach { PvSessionManager.bindSession(it.episodeId, boundSession) }
                         eps.filter {
                             it.episodeId.isNotBlank() &&
                                 it.episodeNumber > 0 &&

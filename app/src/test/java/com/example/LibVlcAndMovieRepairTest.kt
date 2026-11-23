@@ -66,6 +66,9 @@ class LibVlcAndMovieRepairTest {
         val searchCalls = AtomicInteger(0)
         val detailCalls = AtomicInteger(0)
         val api = object : ProphecyVerseApiService {
+            override suspend fun getCatalogHome(): Response<com.example.data.remote.V3CatalogHomeResponse> =
+                Response.error(404, "".toResponseBody(null))
+
             override suspend fun searchAnime(query: String): Response<V3SearchResponse> {
                 searchCalls.incrementAndGet()
                 return Response.success(
@@ -120,6 +123,9 @@ class LibVlcAndMovieRepairTest {
     @Test
     fun movieRefreshPersistsCanonicalEpisodeAndDiscoversSources() = runTest {
         val api = object : ProphecyVerseApiService {
+            override suspend fun getCatalogHome(): Response<com.example.data.remote.V3CatalogHomeResponse> =
+                Response.error(404, "".toResponseBody(null))
+
             override suspend fun searchAnime(query: String) = Response.success(
                 V3SearchResponse(
                     status = "success",

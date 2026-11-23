@@ -219,3 +219,44 @@ data class V3ResolveResponse(
     @Json(name = "audio_tracks") val audioTracks: List<V3AudioTrackDto>? = null,
     @Json(name = "headers") val headers: Map<String, String>? = null
 )
+
+@JsonClass(generateAdapter = true)
+data class V3CatalogHomeResponse(
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "session_id") val sessionId: String? = null,
+    @Json(name = "cached") val cached: Boolean? = null,
+    @Json(name = "sections") val sections: V3HomeSectionsDto? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class V3HomeSectionsDto(
+    @Json(name = "trending") val trending: List<V3HomeCatalogItemDto> = emptyList(),
+    @Json(name = "seasonal") val seasonal: List<V3HomeCatalogItemDto> = emptyList(),
+    @Json(name = "popular") val popular: List<V3HomeCatalogItemDto> = emptyList(),
+    @Json(name = "movies") val movies: List<V3HomeCatalogItemDto> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class V3HomeCatalogItemDto(
+    @Json(name = "anime_id") val animeId: String,
+    @Json(name = "anilist_id") val anilistId: Int? = null,
+    @Json(name = "title") val title: String,
+    @Json(name = "title_english") val titleEnglish: String? = null,
+    @Json(name = "title_romaji") val titleRomaji: String? = null,
+    @Json(name = "media_type") val mediaType: String? = null,
+    @Json(name = "format") val format: String? = null,
+    @Json(name = "status") val status: String? = null,
+    @Json(name = "year") val year: Int? = null,
+    @Json(name = "score") val score: Double? = null,
+    @Json(name = "genres") val genres: List<String>? = null,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "poster_url") val posterUrl: String? = null,
+    @Json(name = "poster_fallback_url") val posterFallbackUrl: String? = null,
+    @Json(name = "banner_url") val bannerUrl: String? = null,
+    @Json(name = "total_seasons") val totalSeasons: Int? = null,
+    @Json(name = "total_episodes") val totalEpisodes: Int? = null,
+    @Json(name = "verified_episodes") val verifiedEpisodes: Int? = null,
+    @Json(name = "primary_episode_id") val primaryEpisodeId: String? = null,
+    @Json(name = "counts_status") val countsStatus: String? = null,
+    @Json(name = "available_providers") val availableProviders: List<String>? = null
+)

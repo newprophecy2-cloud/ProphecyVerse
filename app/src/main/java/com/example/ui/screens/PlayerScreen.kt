@@ -728,37 +728,47 @@ fun PlayerScreen(
 
                         Spacer(modifier = Modifier.height(6.dp))
 
-                        // Resolution & Verified Status Badges
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = PlayableGreen.copy(alpha = 0.15f)
+                        // Resolution & Verified Status Badges (only show actual verified/resolved state)
+                        val streamVerifiedActive = activeSource != null &&
+                            resolutionError == null &&
+                            playerError == null &&
+                            !isResolving
+                        val resDisplay = videoResolution ?: activeSource?.quality?.takeIf { it.isNotBlank() }
+                        if (streamVerifiedActive || resDisplay != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Icon(Icons.Default.Check, contentDescription = null, tint = PlayableGreen, modifier = Modifier.size(12.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Verified Stream", color = PlayableGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                if (streamVerifiedActive) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = PlayableGreen.copy(alpha = 0.15f)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = PlayableGreen, modifier = Modifier.size(12.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Verified Stream", color = PlayableGreen, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
-                            }
 
-                            val resDisplay = videoResolution ?: activeSource?.quality ?: "1080p Auto"
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = AccentCyan.copy(alpha = 0.15f)
-                            ) {
-                                Text(
-                                    text = "Resolution: $resDisplay",
-                                    color = AccentCyan,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
+                                if (resDisplay != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = AccentCyan.copy(alpha = 0.15f)
+                                    ) {
+                                        Text(
+                                            text = "Resolution: $resDisplay",
+                                            color = AccentCyan,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
 

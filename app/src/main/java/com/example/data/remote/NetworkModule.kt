@@ -408,8 +408,10 @@ object NetworkModule {
                 val orig = chain.request()
                 val builder = orig.newBuilder()
                     .header("User-Agent", "ProphecyVerse/${com.example.BuildConfig.VERSION_NAME} (Android)")
-                if (orig.url.host.equals(BackendConfig.HOST, ignoreCase = true)) {
-                    PvSessionManager.currentSessionId()?.let { sid ->
+                if (orig.url.host.equals(BackendConfig.HOST, ignoreCase = true) &&
+                    orig.header(PvSessionManager.HEADER_NAME).isNullOrBlank()
+                ) {
+                    PvSessionManager.sessionForPath(orig.url.encodedPath)?.let { sid ->
                         builder.header(PvSessionManager.HEADER_NAME, sid)
                     }
                 }

@@ -567,7 +567,8 @@ class DetailViewModel(
                         seasonNumber = episode.seasonNumber,
                         episodeNumber = episode.episodeNumber,
                         catalogEpisodeId = episode.id,
-                        forceRefresh = forceRefresh
+                        forceRefresh = forceRefresh,
+                        allowBypassBackoff = true
                     )
                 }
                 if (requestGeneration != sourceRequestGeneration) return@launch
@@ -790,7 +791,9 @@ class PlayerViewModel(
             it.label.substringBefore(" (").substringBefore(" [").trim().lowercase()
         }.toSet()
         val sourceTracks = sources.mapNotNull { source ->
-            val language = source.language?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val language = source.language?.trim()?.takeIf { lang ->
+                lang.isNotBlank() && lang.lowercase() !in setOf("unknown", "und", "default", "n/a", "none")
+            } ?: return@mapNotNull null
             if (inStreamTracks.isNotEmpty() && language.lowercase() in inStreamLanguages && source.id == active?.id) {
                 return@mapNotNull null
             }

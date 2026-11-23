@@ -12,6 +12,9 @@ import retrofit2.http.Query
  * Base URL: https://prophecy-verse-v3-backend.onrender.com/
  */
 interface ProphecyVerseApiService {
+    @GET("/api/v1/catalog/home")
+    suspend fun getCatalogHome(): Response<V3CatalogHomeResponse>
+
     @GET("/api/v1/anime/search")
     suspend fun searchAnime(
         @Query("q") query: String
