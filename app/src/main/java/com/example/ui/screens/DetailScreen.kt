@@ -82,6 +82,7 @@ import com.example.ui.theme.AccentCoral
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentGold
 import com.example.ui.theme.AccentIndigo
+import com.example.ui.theme.MovieBoxEpisodeSelectedBg
 import com.example.ui.theme.PlayableGreen
 import com.example.ui.theme.SpaceDark
 import com.example.ui.theme.SurfaceDark
@@ -191,12 +192,15 @@ fun DetailScreen(
                                 )
                         )
 
-                        // Top Back Button
+                        // Top Back Button (MovieBox circular translucent pill)
                         IconButton(
                             onClick = onBackClick,
                             modifier = Modifier
                                 .statusBarsPadding()
-                                .padding(start = 8.dp, top = 8.dp)
+                                .padding(start = 12.dp, top = 8.dp)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.55f))
                                 .align(Alignment.TopStart)
                                 .testTag("detail_back_button")
                         ) {
@@ -295,7 +299,7 @@ fun DetailScreen(
                     }
                 }
 
-                // Action Bar (Play First / Continue, Watchlist, Favorite)
+                // Action Bar (MovieBox pill Play, Watchlist, Favorite)
                 item {
                     Row(
                         modifier = Modifier
@@ -308,8 +312,8 @@ fun DetailScreen(
                             val targetMovieEpId = lastPlayed?.episodeId ?: "movie_${item.id}"
                             Button(
                                 onClick = { onPlayEpisode(item.id, targetMovieEpId, null) },
-                                colors = ButtonDefaults.buttonColors(containerColor = PlayableGreen),
-                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.LocalAppThemePalette.current.brand),
+                                shape = RoundedCornerShape(22.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
@@ -322,7 +326,7 @@ fun DetailScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (lastPlayed != null) "Resume Movie" else "Play Movie",
+                                    text = if (lastPlayed != null) "Resume Movie" else "Play Now",
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White
                                 )
@@ -332,8 +336,8 @@ fun DetailScreen(
                                 ?: episodes.first()
                             Button(
                                 onClick = { onPlayEpisode(item.id, firstOrResume.id, null) },
-                                colors = ButtonDefaults.buttonColors(containerColor = PlayableGreen),
-                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.LocalAppThemePalette.current.brand),
+                                shape = RoundedCornerShape(22.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
@@ -357,9 +361,14 @@ fun DetailScreen(
                         val isInWatchlist = watchlistEntry != null
                         OutlinedButton(
                             onClick = { viewModel.toggleWatchlist() },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(22.dp),
+                            border = androidx.compose.foundation.BorderStroke(
+                                1.dp,
+                                if (isInWatchlist) com.example.ui.theme.LocalAppThemePalette.current.brand else com.example.ui.theme.LocalAppThemePalette.current.border
+                            ),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (isInWatchlist) AccentCyan else TextSecondary
+                                containerColor = if (isInWatchlist) com.example.ui.theme.LocalAppThemePalette.current.brandDarkBg else SurfaceVariantDark,
+                                contentColor = if (isInWatchlist) com.example.ui.theme.LocalAppThemePalette.current.brandBright else TextPrimary
                             ),
                             modifier = Modifier
                                 .height(44.dp)
@@ -384,7 +393,7 @@ fun DetailScreen(
                             onClick = { viewModel.toggleFavorite() },
                             modifier = Modifier
                                 .size(44.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(CircleShape)
                                 .background(SurfaceVariantDark)
                                 .testTag("favorite_button")
                         ) {
@@ -397,17 +406,29 @@ fun DetailScreen(
                     }
                 }
 
-                // Metadata Pills (Studio, Genres, Duration)
+                // Metadata Pills (Genres & Studio)
                 item {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         if (item.genres.isNotBlank()) {
-                            Text(
-                                text = item.genres,
-                                color = AccentCyan,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val genreTags = item.genres.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                                items(genreTags) { g ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = SurfaceVariantDark,
+                                        border = androidx.compose.foundation.BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border)
+                                    ) {
+                                        Text(
+                                            text = g,
+                                            color = TextSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
                         }
                         if (!item.studios.isNullOrBlank()) {
                             Text(
@@ -680,7 +701,7 @@ fun DetailScreen(
                                         ) {
                                             CircularProgressIndicator(color = AccentCyan, modifier = Modifier.size(28.dp))
                                             Text(
-                                                text = "Loading episodes from ProphecyVerse...",
+                                                text = "Loading episodes...",
                                                 color = TextSecondary,
                                                 fontSize = 13.sp
                                             )
@@ -1047,7 +1068,11 @@ fun EpisodeRow(
     Card(
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isPlayed) SurfaceHighlight else SurfaceVariantDark
+            containerColor = if (isPlayed) MovieBoxEpisodeSelectedBg else SurfaceVariantDark
+        ),
+        border = androidx.compose.foundation.BorderStroke(
+            0.5.dp,
+            if (isPlayed) com.example.ui.theme.LocalAppThemePalette.current.brand else com.example.ui.theme.LocalAppThemePalette.current.border
         ),
         modifier = Modifier
             .fillMaxWidth()

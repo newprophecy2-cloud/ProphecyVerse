@@ -301,6 +301,7 @@ class CloudflareD1DataSource(
         val normEpisode = episodeId.trim()
         val normSource = sourceId.trim()
         if (normAnime.isEmpty() || normEpisode.isEmpty() || normSource.isEmpty()) return null
+        if (!D1CachePolicy.isFetchEnabled()) return null
 
         val lockKey = digestKey(normAnime, normEpisode, normSource)
         val recordId = deterministicRecordId(normAnime, normEpisode, normSource)
@@ -464,7 +465,15 @@ class CloudflareD1DataSource(
                 }
             }
 
-            val restoredHeaders = SafePlaybackHeaders.fromJson(record.safeHeadersJson)
+            val rawRestoredHeaders = SafePlaybackHeaders.fromJson(record.safeHeadersJson)
+            val restoredHeaders = if (com.example.data.remote.moviebox.MovieBoxAdapter.isBcdnNoRefererHost(candidateUrl)) {
+                rawRestoredHeaders.filterNot { it.size >= 2 && (it[0].equals("Referer", ignoreCase = true) || it[0].equals("Origin", ignoreCase = true)) }
+            } else {
+                rawRestoredHeaders
+            }
+            if (candidateUrl.contains("/preview/", ignoreCase = true)) {
+                return@coalesceRead null
+            }
             val restoredHeaderNames = restoredHeaders.joinToString(",") { it[0] }.ifEmpty { "none" }
             val resolvedUrlType = resolveEffectiveUrlType(
                 explicitUrlType = record.urlType,
@@ -571,9 +580,15 @@ class CloudflareD1DataSource(
                 ).isValid
                 if (!valid) return@mapNotNull null
                 val url = record.streamUrl?.trim().orEmpty()
+                if (url.contains("/preview/", ignoreCase = true)) return@mapNotNull null
                 val rawExpiry = record.expiresAt?.trim()?.takeIf { it.isNotEmpty() }
                 val effectiveExpiry = rawExpiry ?: SourceExpiryTime.deriveIsoExpiryFromUrl(url)
-                val safeHeaders = SafePlaybackHeaders.fromJson(record.safeHeadersJson)
+                val rawHeaders = SafePlaybackHeaders.fromJson(record.safeHeadersJson)
+                val safeHeaders = if (com.example.data.remote.moviebox.MovieBoxAdapter.isBcdnNoRefererHost(url)) {
+                    rawHeaders.filterNot { it.size >= 2 && (it[0].equals("Referer", ignoreCase = true) || it[0].equals("Origin", ignoreCase = true)) }
+                } else {
+                    rawHeaders
+                }
                 CachedStreamUrl(
                     animeId = normAnime,
                     episodeId = normEpisode,
@@ -670,6 +685,7 @@ class CloudflareD1DataSource(
         val normSource = sourceId.trim()
         val normUrl = streamUrl.trim()
         if (normAnime.isEmpty() || normEpisode.isEmpty() || normSource.isEmpty()) return false
+        if (!D1CachePolicy.isSaveEnabled()) return false
         if (!SafePlaybackHeaders.isValidStreamUrl(normUrl)) return false
 
         val urlDerivedExpiry = SourceExpiryTime.deriveIsoExpiryFromUrl(normUrl)

@@ -6,8 +6,12 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
 object BackendConfig {
-    const val BASE_URL: String = "https://prophecy-verse-v3-backend.onrender.com/"
-    const val HOST: String = "prophecy-verse-v3-backend.onrender.com"
+    val HOST_POOL: List<String> = listOf(
+        "https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb"
+    )
+    const val BASE_URL: String = "https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb/"
+    const val HOST: String = "prophecy-verse-cloud-api.newprophecy4.workers.dev"
+    const val STREAM_REFERER: String = "https://sportslive.wine"
 }
 
 sealed interface ApiResult<out T> {
@@ -59,11 +63,11 @@ object V3ErrorMapper {
         failure.httpStatus == 403 || failure.code == "ACCESS_DENIED" ->
             "Source access was denied by the upstream provider (HTTP 403)."
         failure.httpStatus == 404 || failure.code == "NOT_FOUND" || failure.code == "EPISODE_NOT_FOUND" ->
-            "This anime or episode is not available on the server."
+            "This title or episode is not available on MovieBox."
         failure.httpStatus == 429 ->
             "Too many requests right now. Please try again in a moment."
         failure.httpStatus != null && failure.httpStatus >= 500 ->
-            "Prophecy Verse server is temporarily unavailable (HTTP ${failure.httpStatus})."
+            "MovieBox provider is temporarily unavailable (HTTP ${failure.httpStatus})."
         failure.httpStatus == null ->
             "Network unavailable. Check your connection and retry."
         else -> failure.message

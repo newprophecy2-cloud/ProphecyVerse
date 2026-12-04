@@ -229,11 +229,11 @@ fun AudioPriorityDialog(
                     audioPreferences.updatePriority(p1, p2, p3)
                     onDismissRequest()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("save_audio_priority_button")
             ) {
-                Text(text = "Save Priority", color = SpaceDark, fontWeight = FontWeight.Bold)
+                Text(text = "Save Priority", color = Color.White, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadEntry::class,
         LocalProfile::class
     ],
-    version = 15,
+    version = 17,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -455,6 +455,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `download_entries` ADD COLUMN `storageDestination` TEXT NOT NULL DEFAULT 'INTERNAL_APP_STORAGE'")
+                db.execSQL("ALTER TABLE `download_entries` ADD COLUMN `publicMediaUri` TEXT DEFAULT NULL")
+                db.execSQL("ALTER TABLE `download_entries` ADD COLUMN `publicRelativePath` TEXT DEFAULT NULL")
+            }
+        }
+
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `watchlist_entries` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT 'guest'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_watchlist_entries_ownerId` ON `watchlist_entries` (`ownerId`)")
+
+                db.execSQL("ALTER TABLE `playback_history` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT 'guest'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_history_ownerId` ON `playback_history` (`ownerId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_history_ownerId_animeId` ON `playback_history` (`ownerId`, `animeId`)")
+
+                db.execSQL("ALTER TABLE `download_entries` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT 'guest'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_download_entries_ownerId` ON `download_entries` (`ownerId`)")
+
+                db.execSQL("ALTER TABLE `local_profiles` ADD COLUMN `ownerId` TEXT NOT NULL DEFAULT 'guest'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_local_profiles_ownerId` ON `local_profiles` (`ownerId`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -476,7 +501,9 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
                     )
                     .build()
                 INSTANCE = instance

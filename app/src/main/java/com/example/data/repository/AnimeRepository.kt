@@ -2,6 +2,10 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.data.cloudflare.CloudflareApiClient
+import com.example.data.firebase.AuthManager
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flatMapLatest
 import com.example.data.identity.CanonicalEpisodeCatalogBuilder
 import com.example.data.identity.CanonicalProviderCatalogResult
 import com.example.data.identity.EpisodeCanonicalizer
@@ -97,6 +101,15 @@ internal fun sanitizeSynopsisHtml(raw: String?): String? {
         .replace("&amp;", "&")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&lsquo;", "'")
+        .replace("&rsquo;", "'")
+        .replace("&ldquo;", "\"")
+        .replace("&rdquo;", "\"")
+        .replace("&ndash;", "–")
+        .replace("&mdash;", "—")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace(Regex("""\n{3,}"""), "\n\n")
@@ -321,25 +334,65 @@ class AnimeRepository(
         }
     }
 
-    fun observeWatchlist(): Flow<List<WatchlistEntry>> = watchlistDao.observeAllWatchlist()
+    private fun currentOwnerIdOrGuest(): String =
+        applicationContext?.let { CloudflareApiClient.currentOwnerId(it) } ?: "guest"
+
+    private fun observeCurrentOwnerId(): Flow<String> =
+        applicationContext?.let { AuthManager.getInstance(it).ownerIdFlow } ?: kotlinx.coroutines.flow.flowOf("guest")
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeWatchlist(): Flow<List<WatchlistEntry>> =
+        observeCurrentOwnerId().flatMapLatest { ownerId ->
+            watchlistDao.observeAllWatchlistForOwner(ownerId)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeWatchlistByStatus(status: String): Flow<List<WatchlistEntry>> =
-        watchlistDao.observeWatchlistByStatus(status)
+        observeCurrentOwnerId().flatMapLatest { ownerId ->
+            watchlistDao.observeWatchlistByStatusForOwner(ownerId, status)
+        }
 
     fun observeWatchlistEntry(animeId: String): Flow<WatchlistEntry?> =
         watchlistDao.observeWatchlistEntry(animeId)
 
-    fun observeHistory(): Flow<List<PlaybackHistory>> = historyDao.observeHistory()
-    fun observeContinueWatching(): Flow<List<PlaybackHistory>> = historyDao.observeContinueWatching()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeHistory(): Flow<List<PlaybackHistory>> =
+        observeCurrentOwnerId().flatMapLatest { ownerId ->
+            historyDao.observeHistoryForOwner(ownerId)
+        }
+
+    fun observeWatchedEpisodeCounts(): Flow<Map<String, Int>> =
+        historyDao.observeWatchedEpisodeCounts().map { rows -> rows.associate { it.animeId to it.episodeCount } }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeContinueWatching(): Flow<List<PlaybackHistory>> =
+        observeCurrentOwnerId().flatMapLatest { ownerId ->
+            historyDao.observeContinueWatchingForOwner(ownerId)
+        }
+
     fun observeLastPlayedForAnime(animeId: String): Flow<PlaybackHistory?> =
         historyDao.observeLastPlayedForAnime(animeId)
 
-    fun observeProfile(): Flow<com.example.data.local.LocalProfile?> = database.localProfileDao().observeProfile()
-    suspend fun getProfile(): com.example.data.local.LocalProfile? = database.localProfileDao().getProfile()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeProfile(): Flow<com.example.data.local.LocalProfile?> =
+        observeCurrentOwnerId().flatMapLatest { ownerId ->
+            database.localProfileDao().observeProfileForOwner(ownerId)
+        }
+
+    suspend fun getProfile(): com.example.data.local.LocalProfile? {
+        val ownerId = currentOwnerIdOrGuest()
+        return database.localProfileDao().getProfileForOwner(ownerId)
+    }
+
     suspend fun updateProfile(name: String, avatarId: String, bio: String) {
         withContext(Dispatchers.IO) {
-            val current = database.localProfileDao().getProfile() ?: com.example.data.local.LocalProfile()
+            val ownerId = currentOwnerIdOrGuest()
+            val current = database.localProfileDao().getProfileForOwner(ownerId)
+                ?: com.example.data.local.LocalProfile(id = "profile_$ownerId", ownerId = ownerId)
             database.localProfileDao().upsertProfile(
                 current.copy(
+                    id = "profile_$ownerId",
+                    ownerId = ownerId,
                     name = name,
                     avatarId = avatarId,
                     bio = bio,
@@ -638,7 +691,7 @@ class AnimeRepository(
         val allItems: List<com.example.data.remote.V3HomeCatalogItemDto>
     ) {
         val isComplete: Boolean
-            get() = trending.isNotEmpty() && seasonal.isNotEmpty() && allItems.size >= 15
+            get() = trending.isNotEmpty() && allItems.size >= 4
     }
 
     private suspend fun fetchAniListHomeResponse(reqStarted: Long): Result<Response<AniListGraphQLResponse>> {
@@ -671,7 +724,7 @@ class AnimeRepository(
 
     private suspend fun fetchV3CatalogHomeSnapshot(reqStarted: Long): V3CatalogHomeSnapshot? {
         val resp = runCatching {
-            withTimeout(4_500L) {
+            withTimeout(15_000L) {
                 v3Gateway.getCatalogHome()
             }
         }.getOrNull() ?: return null
@@ -699,11 +752,12 @@ class AnimeRepository(
         isMovie: Boolean
     ): String {
         if (isMovie) return "MOVIE"
+        backendMediaCategory(item.mediaType)?.let { return it }
         val upperFmt = item.format?.trim()?.uppercase()
         if (item.anilistId != null || upperFmt in setOf("TV", "TV_SHORT", "OVA", "ONA", "SPECIAL", "MUSIC")) {
             return "ANIME"
         }
-        return backendMediaCategory(item.mediaType) ?: "ANIME"
+        return "SERIES"
     }
 
     private suspend fun persistV3HomeSnapshot(snapshot: V3CatalogHomeSnapshot): Result<Unit> {
@@ -4546,7 +4600,16 @@ class AnimeRepository(
         }
     }
 
-    suspend fun clearHistory() = withContext(Dispatchers.IO) { historyDao.clearAllHistory() }
+    suspend fun deleteHistoryForAnime(animeId: String) = withContext(Dispatchers.IO) {
+        val canonicalId = resolveCanonicalRoute(animeId).animeId
+        historyDao.deleteHistoryForAnime(canonicalId)
+        applicationContext?.let { com.example.data.firebase.CloudHistoryRepository.getInstance(it).deleteHistoryForContent(canonicalId) }
+    }
+
+    suspend fun clearHistory() = withContext(Dispatchers.IO) {
+        historyDao.clearAllHistory()
+        applicationContext?.let { com.example.data.firebase.CloudHistoryRepository.getInstance(it).clearAllHistory() }
+    }
 
     suspend fun clearSearchAndMetadataCache() = withContext(Dispatchers.IO) {
         memoryCache.clearCatalogAndSearchCaches()

@@ -24,10 +24,13 @@ class V3MigrationAndIntegrityTest {
     private val moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build()
 
     @Test
-    fun backendConfigPointsToV3AndNotLegacy() {
-        assertEquals("https://prophecy-verse-v3-backend.onrender.com/", BackendConfig.BASE_URL)
+    fun backendConfigPointsToMovieBoxAndNotLegacy() {
+        assertEquals("https://api6.aoneroom.com/", BackendConfig.BASE_URL)
+        assertTrue(BackendConfig.HOST_POOL.contains("https://api6.aoneroom.com"))
+        assertTrue(BackendConfig.HOST_POOL.contains("https://api.inmoviebox.com"))
+        assertFalse(BackendConfig.BASE_URL.contains("onrender.com"))
         assertFalse(BackendConfig.BASE_URL.contains("api.prophecyverse.tech"))
-        assertFalse(BackendConfig.BASE_URL.contains("moviebox-tui-prophecy.onrender.com"))
+        assertTrue(BackendConfig.HOST_POOL.none { it.contains("onrender.com") })
     }
 
     @Test

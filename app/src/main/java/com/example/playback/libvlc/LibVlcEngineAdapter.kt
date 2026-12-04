@@ -185,6 +185,7 @@ class LibVlcEngineAdapter(
                 when (k.lowercase()) {
                     "user-agent" -> media.addOption(":http-user-agent=$cleanVal")
                     "referer", "referrer" -> media.addOption(":http-referrer=$cleanVal")
+                    "cookie" -> media.addOption(":http-cookie=$cleanVal")
                 }
             }
             request.subtitleTracks.forEach { sub ->

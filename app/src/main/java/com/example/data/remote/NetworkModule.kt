@@ -1,7 +1,8 @@
 package com.example.data.remote
 
-import com.example.core.network.BackendConfig
-import com.example.data.remote.session.PvSessionManager
+import com.example.data.remote.moviebox.MovieBoxClient
+import com.example.data.remote.moviebox.MovieBoxProphecyApiService
+import com.example.data.remote.moviebox.MovieBoxSessionStore
 import com.squareup.moshi.JsonAdapter
 import com.squareup.moshi.JsonReader
 import com.squareup.moshi.JsonWriter
@@ -16,7 +17,6 @@ import java.lang.reflect.Type
 import java.util.concurrent.TimeUnit
 
 object NetworkModule {
-    private const val PROPHECY_BASE_URL = BackendConfig.BASE_URL
     private const val ANILIST_BASE_URL = "https://graphql.anilist.co"
 
     internal val prophecyResponseAdapterFactory = object : JsonAdapter.Factory {
@@ -381,14 +381,20 @@ object NetworkModule {
     @Volatile
     private var appContext: android.content.Context? = null
 
+    val movieBoxSessionStore: MovieBoxSessionStore by lazy {
+        MovieBoxSessionStore()
+    }
+
     fun initializeHttpCache(context: android.content.Context) {
         val appCtx = context.applicationContext
         appContext = appCtx
-        if (diskHttpCache != null) return
-        synchronized(this) {
-            if (diskHttpCache == null) {
-                val cacheDir = java.io.File(appCtx.cacheDir, "prophecy_http_cache")
-                diskHttpCache = okhttp3.Cache(cacheDir, 10L * 1024L * 1024L)
+        movieBoxSessionStore.attachContext(appCtx)
+        if (diskHttpCache == null) {
+            synchronized(this) {
+                if (diskHttpCache == null) {
+                    val cacheDir = java.io.File(appCtx.cacheDir, "prophecy_http_cache")
+                    diskHttpCache = okhttp3.Cache(cacheDir, 10L * 1024L * 1024L)
+                }
             }
         }
         d1DataSource.attachDigestStore(com.example.data.d1.SharedPreferencesD1DigestStore(appCtx))
@@ -408,13 +414,6 @@ object NetworkModule {
                 val orig = chain.request()
                 val builder = orig.newBuilder()
                     .header("User-Agent", "ProphecyVerse/${com.example.BuildConfig.VERSION_NAME} (Android)")
-                if (orig.url.host.equals(BackendConfig.HOST, ignoreCase = true) &&
-                    orig.header(PvSessionManager.HEADER_NAME).isNullOrBlank()
-                ) {
-                    PvSessionManager.sessionForPath(orig.url.encodedPath)?.let { sid ->
-                        builder.header(PvSessionManager.HEADER_NAME, sid)
-                    }
-                }
                 chain.proceed(builder.build())
             }
             .addInterceptor(HttpLoggingInterceptor().apply {
@@ -422,6 +421,24 @@ object NetworkModule {
                 level = HttpLoggingInterceptor.Level.NONE
             })
             .build()
+    }
+
+    val movieBoxOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .cache(null)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(35, TimeUnit.SECONDS)
+            .build()
+    }
+
+    val movieBoxClient: MovieBoxClient by lazy {
+        MovieBoxClient(
+            httpClient = movieBoxOkHttpClient,
+            sessionStore = movieBoxSessionStore
+        )
     }
 
     /**
@@ -462,12 +479,7 @@ object NetworkModule {
     }
 
     val prophecyVerseApi: ProphecyVerseApiService by lazy {
-        Retrofit.Builder()
-            .baseUrl(PROPHECY_BASE_URL)
-            .client(okHttpClient)
-            .addConverterFactory(MoshiConverterFactory.create(moshi))
-            .build()
-            .create(ProphecyVerseApiService::class.java)
+        MovieBoxProphecyApiService(movieBoxClient)
     }
 
     val aniListApi: AniListGraphQLService by lazy {

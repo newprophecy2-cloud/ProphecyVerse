@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,41 +13,38 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.components.AnimeCard
 import com.example.ui.components.EmptyState
-import com.example.ui.components.SectionHeader
-import com.example.ui.theme.AccentCyan
-import com.example.ui.theme.AccentIndigo
+import com.example.ui.components.MovieBoxUnderlineTabBar
 import com.example.ui.theme.SpaceDark
 import com.example.ui.theme.SurfaceDark
-import com.example.ui.theme.SurfaceVariantDark
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -55,120 +54,195 @@ import com.example.ui.viewmodels.LibraryViewModel
 fun LibraryScreen(
     viewModel: LibraryViewModel,
     onAnimeClick: (String) -> Unit,
-    onPlayHistoryClick: (String, String) -> Unit
+    onPlayHistoryClick: (String, String) -> Unit = { _, _ -> }
 ) {
-    val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
+    val watchlistWithEntries by viewModel.watchlistWithEntries.collectAsStateWithLifecycle()
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
-    var selectedTab by remember { mutableStateOf("ALL") }
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: My List, 1: Favorites, 2: Continue
 
-    val tabs = listOf("ALL", "WATCHING", "PLANNING", "COMPLETED")
-
-    val filteredList = when (selectedTab) {
-        "ALL" -> watchlist
-        else -> watchlist.filter { it.status == selectedTab }
+    val displayedList = remember(watchlistWithEntries, selectedTab) {
+        when (selectedTab) {
+            1 -> watchlistWithEntries.filter { it.first.isFavorite }
+            else -> watchlistWithEntries
+        }
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(SpaceDark)
-            .testTag("library_screen"),
-        contentPadding = PaddingValues(bottom = 90.dp)
+            .testTag("library_screen")
     ) {
-        item {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(com.example.ui.theme.LocalAppThemePalette.current.brandDarkBg.copy(alpha = 0.35f), SpaceDark)
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Bookmark,
+                contentDescription = null,
+                tint = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "My Library",
+                text = "My List",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary,
-                modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 8.dp)
+                color = TextPrimary
             )
         }
 
-        // Continue watching rail
-        if (continueWatching.isNotEmpty()) {
-            item {
-                SectionHeader(title = "Continue Watching", subtitle = "Resume saved progress")
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(continueWatching, key = { it.id }) { history ->
-                        ContinueWatchingCard(
-                            history = history,
-                            onClick = { onPlayHistoryClick(history.animeId, history.episodeId) }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
-        }
+        MovieBoxUnderlineTabBar(
+            tabs = listOf(
+                "My List (${watchlistWithEntries.size})",
+                "Favorites (${watchlistWithEntries.count { it.first.isFavorite }})",
+                "Continue (${continueWatching.size})"
+            ),
+            selectedIndex = selectedTab,
+            onTabSelected = { selectedTab = it },
+            scrollable = false
+        )
 
-        // Watchlist tabs
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                tabs.forEach { tab ->
-                    FilterChip(
-                        selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
-                        label = {
-                            val count = if (tab == "ALL") watchlist.size else watchlist.count { it.status == tab }
-                            Text(text = "$tab ($count)", fontSize = 12.sp)
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = SurfaceVariantDark,
-                            labelColor = TextSecondary,
-                            selectedContainerColor = AccentIndigo,
-                            selectedLabelColor = Color.White
-                        ),
-                        border = null,
-                        shape = RoundedCornerShape(8.dp)
+        if (selectedTab == 2) {
+            if (continueWatching.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    EmptyState(
+                        title = "Nothing in Progress",
+                        message = "Resume any movie or episode you started watching."
                     )
                 }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(continueWatching, key = { it.id }) { hist ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SurfaceDark,
+                            border = BorderStroke(1.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayHistoryClick(hist.animeId, hist.episodeId) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = hist.animeTitle?.takeIf { it.isNotBlank() } ?: hist.animeId,
+                                        color = TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "S${hist.seasonNumber} E${hist.episodeNumber}",
+                                        color = TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                                Surface(
+                                    onClick = { onPlayHistoryClick(hist.animeId, hist.episodeId) },
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = com.example.ui.theme.LocalAppThemePalette.current.brand
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Text("Resume", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-        }
-
-        if (filteredList.isEmpty()) {
-            item {
+        } else if (displayedList.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 EmptyState(
-                    title = "Your Watchlist is Empty",
-                    message = "Browse discovery or search to add anime to your personal library."
+                    title = if (selectedTab == 1) "No Favorites Yet" else "Your List is Empty",
+                    message = "Tap My List or Like on any title while watching to save it here."
                 )
             }
         } else {
-            items(filteredList, key = { it.animeId }) { item ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 5.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark),
-                    onClick = { onAnimeClick(item.animeId) }
-                ) {
+            val withMetadata = displayedList.mapNotNull { (w, anime) ->
+                anime?.let { w to it }
+            }
+            val unmapped = displayedList.filter { it.second == null }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                val gridRows = withMetadata.chunked(3)
+                items(gridRows, key = { r -> "lib_row_${r.first().second.id}" }) { row ->
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        row.forEach { (_, anime) ->
+                            AnimeCard(
+                                anime = anime,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onAnimeClick(anime.id) }
+                            )
+                        }
+                        repeat(3 - row.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                items(unmapped, key = { "unmapped_${it.first.animeId}" }) { (entry, _) ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceDark,
+                        border = BorderStroke(1.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .clickable { onAnimeClick(entry.animeId) }
                     ) {
-                        Column {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Saved Title #${entry.animeId}",
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = entry.status,
+                                    color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                                    fontSize = 11.sp
+                                )
+                            }
                             Text(
-                                text = "Anime #${item.animeId.take(12)}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Status: ${item.status}",
-                                color = AccentCyan,
-                                fontSize = 12.sp
+                                text = "Watch",
+                                color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

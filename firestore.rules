@@ -77,5 +77,25 @@ service cloud.firestore {
     match /update_history/{id} { allow read, write: if admin(); }
     match /analytics_daily/{id} { allow read, write: if admin(); }
     match /admin_settings/{id} { allow read, write: if admin(); }
+
+    // Additive dynamic membership & reward config collections (admin-managed, client read-only)
+    match /system_config/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /point_config/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /daily_reward_config/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /watch_earn_config/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /ad_reward_config/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /premium_plans/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /membership_features/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /np_vip_config/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /redeem_store/{id} { allow read: if signedIn(); allow write: if admin(); }
+    match /gallery_metadata/{id} { allow read: if signedIn(); allow write: if admin(); }
+
+    // Protected authoritative ledgers & codes: APK clients may never write directly
+    match /redeem_codes/{id} { allow read, write: if admin(); }
+    match /admin_audit_logs/{id} { allow read, write: if admin(); }
+    match /pv_wallets/{uid} { allow read: if owner(uid) || admin(); allow write: if admin(); }
+    match /pv_transactions/{uid}/{sub=**} { allow read: if owner(uid) || admin(); allow write: if admin(); }
+    match /membership_history/{uid}/{sub=**} { allow read: if owner(uid) || admin(); allow write: if admin(); }
+    match /redeem_history/{uid}/{sub=**} { allow read: if owner(uid) || admin(); allow write: if admin(); }
   }
 }

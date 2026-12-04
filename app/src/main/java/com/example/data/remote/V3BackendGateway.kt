@@ -1,6 +1,7 @@
 package com.example.data.remote
 
 import com.example.data.mapper.V3Mappers
+import com.example.data.remote.moviebox.MovieBoxProphecyApiService
 import com.example.data.remote.session.PvSessionManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -23,6 +24,7 @@ class V3BackendGateway(
     private val sessionMutex = Mutex()
 
     suspend fun ensureSession(hintQuery: String = "bleach"): Boolean {
+        if (api is MovieBoxProphecyApiService) return true
         if (PvSessionManager.currentSessionId() != null) return true
         return sessionMutex.withLock {
             if (PvSessionManager.currentSessionId() != null) return@withLock true
@@ -44,6 +46,7 @@ class V3BackendGateway(
         hintQuery: String = "bleach",
         block: suspend () -> Response<T>
     ): Response<T> {
+        if (api is MovieBoxProphecyApiService) return block()
         ensureSession(hintQuery)
         val first = block()
         if (first.code() == 401) {

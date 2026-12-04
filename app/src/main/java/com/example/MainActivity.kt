@@ -7,37 +7,58 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -46,8 +67,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.data.notice.NoticeManager
+import com.example.ui.components.BilingualNoticeDialog
 import com.example.ui.navigation.Screen
-import com.example.ui.screens.DetailScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
@@ -56,28 +78,27 @@ import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.theme.AccentCyan
-import com.example.ui.theme.AccentIndigo
+import com.example.ui.screens.membership.DeviceManagementScreen
+import com.example.ui.screens.membership.NpVipGalleryScreen
+import com.example.ui.screens.membership.PremiumCenterScreen
+import com.example.ui.screens.membership.PvWalletScreen
+import com.example.ui.screens.membership.RedeemCenterScreen
+import com.example.ui.screens.membership.RedeemStoreScreen
+import com.example.ui.viewmodels.MembershipViewModel
+import com.example.ui.theme.MovieBoxBorder
+import com.example.ui.theme.MovieBoxBrandBlue
+import com.example.ui.theme.MovieBoxBrandBright
+import com.example.ui.theme.MovieBoxNavBarBg
 import com.example.ui.theme.ProphecyVerseTheme
 import com.example.ui.theme.SpaceDark
-import com.example.ui.theme.SurfaceDark
-import com.example.ui.theme.SurfaceHighlight
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
-import com.example.ui.viewmodels.DetailViewModel
+import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodels.DownloadsViewModel
 import com.example.ui.viewmodels.HomeViewModel
 import com.example.ui.viewmodels.LibraryViewModel
 import com.example.ui.viewmodels.PlayerViewModel
 import com.example.ui.viewmodels.ProfileViewModel
 import com.example.ui.viewmodels.SearchViewModel
-
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import com.example.data.notice.NoticeManager
-import com.example.ui.components.BilingualNoticeDialog
 import kotlinx.coroutines.launch
 
 internal const val OPTIONAL_UPDATE_REMINDER_INTERVAL_MS = 24 * 60 * 60 * 1000L
@@ -98,7 +119,40 @@ internal fun shouldShowOptionalUpdatePrompt(
     return (nowMs - dismissedOptionalAtMs) >= reminderIntervalMs
 }
 
+object PipControlDispatcher {
+    @Volatile
+    private var activePlayerRef: java.lang.ref.WeakReference<com.example.player.PlayerManager>? = null
+
+    fun register(manager: com.example.player.PlayerManager) {
+        activePlayerRef = java.lang.ref.WeakReference(manager)
+    }
+
+    fun unregister(manager: com.example.player.PlayerManager) {
+        if (activePlayerRef?.get() === manager) {
+            activePlayerRef = null
+        }
+    }
+
+    fun togglePlayPause() {
+        activePlayerRef?.get()?.togglePlayPause()
+    }
+
+    fun rewind10() {
+        activePlayerRef?.get()?.seekBy(-10_000L)
+    }
+
+    fun forward10() {
+        activePlayerRef?.get()?.seekBy(10_000L)
+    }
+}
+
 class MainActivity : ComponentActivity() {
+    companion object {
+        private const val ACTION_PIP_REWIND_10 = "com.prophecy.verse.PIP_REWIND_10"
+        private const val ACTION_PIP_TOGGLE_PLAY = "com.prophecy.verse.PIP_TOGGLE_PLAY"
+        private const val ACTION_PIP_FORWARD_10 = "com.prophecy.verse.PIP_FORWARD_10"
+    }
+
     var isInPipMode by mutableStateOf(false)
         private set
 
@@ -107,14 +161,63 @@ class MainActivity : ComponentActivity() {
     var pendingNotificationRoute by mutableStateOf<String?>(null)
         private set
 
+    private val pipActionReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: android.content.Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_REWIND_10 -> PipControlDispatcher.rewind10()
+                ACTION_PIP_TOGGLE_PLAY -> {
+                    PipControlDispatcher.togglePlayPause()
+                    isVideoPlaying = !isVideoPlaying
+                    refreshPipParams()
+                }
+                ACTION_PIP_FORWARD_10 -> PipControlDispatcher.forward10()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.parseColor("#141518"))
+        )
         com.example.data.remote.NetworkModule.initializeHttpCache(applicationContext)
+        com.example.data.d1.D1CachePolicy.init(applicationContext)
         pendingNotificationRoute = notificationRouteFrom(intent)
-        com.example.data.firebase.ProphecyMessagingService.ensureNotificationChannel(applicationContext)
+
+        val pipFilter = android.content.IntentFilter().apply {
+            addAction(ACTION_PIP_REWIND_10)
+            addAction(ACTION_PIP_TOGGLE_PLAY)
+            addAction(ACTION_PIP_FORWARD_10)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(pipActionReceiver, pipFilter, android.content.Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(pipActionReceiver, pipFilter)
+        }
+
+        val ctx = applicationContext
+        coil.Coil.setImageLoader {
+            coil.ImageLoader.Builder(ctx)
+                .memoryCache {
+                    coil.memory.MemoryCache.Builder(ctx)
+                        .maxSizePercent(0.25)
+                        .build()
+                }
+                .diskCache {
+                    coil.disk.DiskCache.Builder()
+                        .directory(ctx.cacheDir.resolve("coil_image_cache"))
+                        .maxSizeBytes(150L * 1024L * 1024L)
+                        .build()
+                }
+                .respectCacheHeaders(false)
+                .build()
+        }
 
         lifecycleScope.launch {
+            com.example.data.d1.D1CachePolicy.refreshFromServer(applicationContext)
+            com.example.data.notice.CloudflarePushWorker.schedule(applicationContext)
             NoticeManager.getInstance(applicationContext).checkAndPrepareNotice(forceShow = false)
             com.example.data.firebase.AuthManager.getInstance(applicationContext).ensureGuestSignIn()
             com.example.data.firebase.AppAnalytics.getInstance(applicationContext).logEvent("app_open")
@@ -122,7 +225,10 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            ProphecyVerseTheme {
+            val membershipRepo = remember { com.example.data.membership.MembershipRepository.getInstance(applicationContext) }
+            val isGoldenTheme by membershipRepo.goldenThemeActive.collectAsStateWithLifecycle()
+            val themeMode by membershipRepo.selectedThemeMode.collectAsStateWithLifecycle()
+            ProphecyVerseTheme(goldenTheme = isGoldenTheme, themeMode = themeMode) {
                 MainAppNav(
                     isInPipMode = isInPipMode,
                     notificationRoute = pendingNotificationRoute,
@@ -146,20 +252,35 @@ class MainActivity : ComponentActivity() {
 
     private fun notificationRouteFrom(intent: android.content.Intent?): String? {
         if (intent == null) return null
+        val dest = intent.getStringExtra("pv_destination")?.trim()?.lowercase()
+        when (dest) {
+            "wallet" -> return Screen.PvWallet.route
+            "profile" -> return Screen.Profile.route
+            "downloads" -> return Screen.Downloads.route
+            "home" -> return Screen.Home.route
+        }
         val animeId = intent.getStringExtra("animeId") ?: intent.getStringExtra("anime_id")
         val episodeId = intent.getStringExtra("episodeId") ?: intent.getStringExtra("episode_id")
         if (animeId.isNullOrBlank()) return null
         return if (!episodeId.isNullOrBlank()) {
             Screen.Player.createRoute(animeId, episodeId)
         } else {
-            Screen.Detail.createRoute(animeId)
+            Screen.Player.createRoute(animeId, "auto")
         }
     }
 
     override fun onResume() {
         super.onResume()
+        lifecycleScope.launch {
+            com.example.data.d1.D1CachePolicy.refreshFromServer(applicationContext)
+        }
         com.example.data.firebase.InstallationManager.getInstance(applicationContext).recordHeartbeat()
         com.example.data.firebase.VersionControlManager.getInstance(applicationContext).checkForUpdates()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipActionReceiver) }
+        super.onDestroy()
     }
 
     override fun onPictureInPictureModeChanged(
@@ -168,6 +289,9 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            refreshPipParams()
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -179,26 +303,91 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipActions(): List<android.app.RemoteAction> {
+        val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+        val rewindIntent = android.app.PendingIntent.getBroadcast(
+            this,
+            101,
+            android.content.Intent(ACTION_PIP_REWIND_10).setPackage(packageName),
+            flags
+        )
+        val playPauseIntent = android.app.PendingIntent.getBroadcast(
+            this,
+            102,
+            android.content.Intent(ACTION_PIP_TOGGLE_PLAY).setPackage(packageName),
+            flags
+        )
+        val forwardIntent = android.app.PendingIntent.getBroadcast(
+            this,
+            103,
+            android.content.Intent(ACTION_PIP_FORWARD_10).setPackage(packageName),
+            flags
+        )
+
+        val rewindAction = android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_pip_replay_10),
+            "Rewind 10s",
+            "Rewind 10 seconds",
+            rewindIntent
+        )
+        val playPauseAction = if (isVideoPlaying) {
+            android.app.RemoteAction(
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_pip_pause),
+                "Pause",
+                "Pause playback",
+                playPauseIntent
+            )
+        } else {
+            android.app.RemoteAction(
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_pip_play),
+                "Play",
+                "Resume playback",
+                playPauseIntent
+            )
+        }
+        val forwardAction = android.app.RemoteAction(
+            android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_pip_forward_10),
+            "Forward 10s",
+            "Forward 10 seconds",
+            forwardIntent
+        )
+        return listOf(rewindAction, playPauseAction, forwardAction)
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(autoEnter: Boolean): PictureInPictureParams {
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(buildPipActions())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnter)
+        }
+        return builder.build()
+    }
+
+    private fun refreshPipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isPlayerActive) {
+            try {
+                setPictureInPictureParams(buildPipParams(isPlayerActive && isVideoPlaying))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun enterPipMode() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
+                enterPictureInPictureMode(buildPipParams(isPlayerActive && isVideoPlaying))
             } catch (_: Exception) {
             }
         }
     }
 
     private fun updateAutoEnterPip(enabled: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .setAutoEnterEnabled(enabled)
-                    .build()
-                setPictureInPictureParams(params)
+                setPictureInPictureParams(buildPipParams(enabled))
             } catch (_: Exception) {
             }
         }
@@ -216,7 +405,7 @@ fun MainAppNav(
     val navController = rememberNavController()
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
-    androidx.compose.runtime.LaunchedEffect(notificationRoute) {
+    LaunchedEffect(notificationRoute) {
         val target = notificationRoute ?: return@LaunchedEffect
         navController.navigate(target) { launchSingleTop = true }
         onNotificationRouteConsumed()
@@ -227,14 +416,17 @@ fun MainAppNav(
         com.example.data.repository.AnimeRepository.getInstance(context)
     }
     val navigationScope = rememberCoroutineScope()
-    fun navigateToAnime(animeId: String) {
+
+    // Unified MovieBox Watch UX: tapping any title launches directly into Player + Info + Episodes + For You
+    fun navigateToWatch(animeId: String, episodeId: String = "auto") {
         navigationScope.launch {
             val route = canonicalRepository.resolveCanonicalRoute(animeId)
             navController.navigate(
-                Screen.Detail.createRoute(route.animeId, route.seasonNumber)
+                Screen.Player.createRoute(route.animeId, episodeId)
             ) { launchSingleTop = true }
         }
     }
+
     val noticeManager = remember { NoticeManager.getInstance(context) }
     val isNoticeVisible by noticeManager.isNoticeVisible.collectAsStateWithLifecycle()
     val noticeContent by noticeManager.noticeContent.collectAsStateWithLifecycle()
@@ -251,7 +443,7 @@ fun MainAppNav(
                 }
             }
         )
-        androidx.compose.runtime.LaunchedEffect(Unit) {
+        LaunchedEffect(Unit) {
             if (androidx.core.content.ContextCompat.checkSelfPermission(
                     context,
                     android.Manifest.permission.POST_NOTIFICATIONS
@@ -291,8 +483,9 @@ fun MainAppNav(
         else -> {}
     }
 
-    // Hide bottom bar on player screen or when in PIP mode
-    val shouldShowBottomBar = !isInPipMode && currentRoute?.startsWith("player/") != true
+    // Hide bottom bar on unified watch/player screen, legacy detail redirect, or PIP mode
+    val isPlayerOrDetail = currentRoute?.startsWith("player/") == true || currentRoute?.startsWith("detail/") == true
+    val shouldShowBottomBar = !isInPipMode && !isPlayerOrDetail
 
     Scaffold(
         modifier = Modifier
@@ -309,19 +502,30 @@ fun MainAppNav(
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
+            enterTransition = { fadeIn(animationSpec = tween(200)) },
+            exitTransition = { fadeOut(animationSpec = tween(180)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(200)) },
+            popExitTransition = { fadeOut(animationSpec = tween(180)) },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(if (isInPipMode || currentRoute?.startsWith("player/") == true) PaddingValues(0.dp) else innerPadding)
+                .padding(if (isInPipMode || isPlayerOrDetail) PaddingValues(0.dp) else innerPadding)
         ) {
             composable(Screen.Home.route) {
                 val homeViewModel: HomeViewModel = viewModel()
                 HomeScreen(
                     viewModel = homeViewModel,
                     onAnimeClick = { animeId ->
-                        navigateToAnime(animeId)
+                        navigateToWatch(animeId)
                     },
                     onPlayHistoryClick = { animeId, episodeId ->
-                        navController.navigate(Screen.Player.createRoute(animeId, episodeId))
+                        navigateToWatch(animeId, episodeId)
+                    },
+                    onSearchClick = {
+                        navController.navigate(Screen.Search.route) {
+                            popUpTo(Screen.Home.route) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -331,7 +535,7 @@ fun MainAppNav(
                 SearchScreen(
                     viewModel = searchViewModel,
                     onAnimeClick = { animeId ->
-                        navigateToAnime(animeId)
+                        navigateToWatch(animeId)
                     }
                 )
             }
@@ -344,7 +548,7 @@ fun MainAppNav(
                         navController.navigate(Screen.Player.createRoute(aId, eId))
                     },
                     onAnimeClick = { aId ->
-                        navigateToAnime(aId)
+                        navigateToWatch(aId)
                     }
                 )
             }
@@ -354,10 +558,10 @@ fun MainAppNav(
                 LibraryScreen(
                     viewModel = libraryViewModel,
                     onAnimeClick = { animeId ->
-                        navigateToAnime(animeId)
+                        navigateToWatch(animeId)
                     },
                     onPlayHistoryClick = { animeId, episodeId ->
-                        navController.navigate(Screen.Player.createRoute(animeId, episodeId))
+                        navigateToWatch(animeId, episodeId)
                     }
                 )
             }
@@ -367,10 +571,10 @@ fun MainAppNav(
                 HistoryScreen(
                     viewModel = libraryViewModel,
                     onAnimeClick = { animeId ->
-                        navigateToAnime(animeId)
+                        navigateToWatch(animeId)
                     },
                     onPlayHistoryClick = { animeId, episodeId ->
-                        navController.navigate(Screen.Player.createRoute(animeId, episodeId))
+                        navigateToWatch(animeId, episodeId)
                     }
                 )
             }
@@ -383,9 +587,65 @@ fun MainAppNav(
                     onNavigateToHistory = { navController.navigate(Screen.History.route) },
                     onNavigateToLibrary = { navController.navigate(Screen.Library.route) },
                     onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
+                    onNavigateToPremiumCenter = { navController.navigate(Screen.PremiumCenter.route) },
+                    onNavigateToPvWallet = { navController.navigate(Screen.PvWallet.route) },
+                    onNavigateToRedeemCenter = { navController.navigate(Screen.RedeemCenter.route) },
+                    onNavigateToRedeemStore = { navController.navigate(Screen.RedeemStore.route) },
+                    onNavigateToDeviceManagement = { navController.navigate(Screen.DeviceManagement.route) },
+                    onNavigateToNpVipGallery = { navController.navigate(Screen.NpVipGallery.route) },
                     onPlayHistoryItem = { aId, eId ->
-                        navController.navigate(Screen.Player.createRoute(aId, eId))
+                        navigateToWatch(aId, eId)
                     }
+                )
+            }
+
+            composable(Screen.PremiumCenter.route) {
+                val membershipVm: MembershipViewModel = viewModel()
+                PremiumCenterScreen(
+                    viewModel = membershipVm,
+                    onBack = { navController.popBackStack() },
+                    onNavigateToRedeemCenter = { navController.navigate(Screen.RedeemCenter.route) },
+                    onNavigateToNpVipGallery = { navController.navigate(Screen.NpVipGallery.route) }
+                )
+            }
+
+            composable(Screen.PvWallet.route) {
+                val membershipVm: MembershipViewModel = viewModel()
+                PvWalletScreen(
+                    viewModel = membershipVm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Screen.RedeemCenter.route) {
+                val membershipVm: MembershipViewModel = viewModel()
+                RedeemCenterScreen(
+                    viewModel = membershipVm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Screen.RedeemStore.route) {
+                val membershipVm: MembershipViewModel = viewModel()
+                RedeemStoreScreen(
+                    viewModel = membershipVm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Screen.DeviceManagement.route) {
+                val membershipVm: MembershipViewModel = viewModel()
+                DeviceManagementScreen(
+                    viewModel = membershipVm,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Screen.NpVipGallery.route) {
+                val membershipVm: MembershipViewModel = viewModel()
+                NpVipGalleryScreen(
+                    viewModel = membershipVm,
+                    onBack = { navController.popBackStack() }
                 )
             }
 
@@ -394,6 +654,7 @@ fun MainAppNav(
                 SettingsScreen(viewModel = libraryViewModel)
             }
 
+            // Legacy Detail route transparently redirects straight into Unified Watch PlayerScreen
             composable(
                 route = Screen.Detail.route,
                 arguments = listOf(
@@ -403,31 +664,13 @@ fun MainAppNav(
             ) { backStackEntry ->
                 val animeId = backStackEntry.arguments?.getString("animeId") ?: return@composable
                 val requestedSeason = backStackEntry.arguments?.getInt("seasonNumber")?.takeIf { it > 0 }
-                androidx.compose.runtime.LaunchedEffect(animeId, requestedSeason) {
+                LaunchedEffect(animeId, requestedSeason) {
                     val route = canonicalRepository.resolveCanonicalRoute(animeId, requestedSeason)
-                    if (route.animeId != animeId) {
-                        navController.navigate(Screen.Detail.createRoute(route.animeId, route.seasonNumber)) {
-                            popUpTo(Screen.Detail.route) { inclusive = true }
-                            launchSingleTop = true
-                        }
+                    navController.navigate(Screen.Player.createRoute(route.animeId, "auto")) {
+                        popUpTo(Screen.Detail.route) { inclusive = true }
+                        launchSingleTop = true
                     }
                 }
-                val detailViewModel = viewModel<DetailViewModel>(
-                    key = "detail_${animeId}_${requestedSeason ?: 0}",
-                    factory = object : androidx.lifecycle.ViewModelProvider.Factory {
-                        @Suppress("UNCHECKED_CAST")
-                        override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T {
-                            return DetailViewModel(app, animeId, requestedSeason) as T
-                        }
-                    }
-                )
-                DetailScreen(
-                    viewModel = detailViewModel,
-                    onBackClick = { navController.popBackStack() },
-                    onPlayEpisode = { aId, eId, sourceId ->
-                        navController.navigate(Screen.Player.createRoute(aId, eId, sourceId))
-                    }
-                )
             }
 
             composable(
@@ -462,7 +705,7 @@ fun MainAppNav(
                     onPlayerStateChanged = onPlayerStateChanged,
                     onBackClick = { navController.popBackStack() },
                     onNavigateToDetail = { targetAnimeId ->
-                        navigateToAnime(targetAnimeId)
+                        navigateToWatch(targetAnimeId)
                     }
                 )
             }
@@ -470,7 +713,7 @@ fun MainAppNav(
 
         BilingualNoticeDialog(
             noticeContent = noticeContent,
-            isVisible = isNoticeVisible && !isInPipMode && currentRoute?.startsWith("player/") != true,
+            isVisible = isNoticeVisible && !isInPipMode && !isPlayerOrDetail,
             onDismiss = { noticeManager.dismissNotice() },
             onRetry = { noticeManager.retryNotices() },
             onAction = { url -> noticeManager.openNoticeAction(url, context) }
@@ -482,7 +725,7 @@ fun MainAppNav(
                 dismissedOptionalVersionCode = dismissedOptionalVersionCode,
                 dismissedOptionalAtMs = dismissedOptionalAtMs,
                 isInPipMode = isInPipMode,
-                isPlayerRoute = currentRoute?.startsWith("player/") == true
+                isPlayerRoute = isPlayerOrDetail
             )
         ) {
             val nonNullOptional = optionalUpdate!!
@@ -492,7 +735,6 @@ fun MainAppNav(
             )
         }
     }
-
 }
 
 @Composable
@@ -501,52 +743,86 @@ fun BottomNavBar(
     currentRoute: String?
 ) {
     val items = listOf(
-        NavigationItem(Screen.Home.route, "Discover", Icons.Default.Explore),
+        NavigationItem(Screen.Home.route, "Home", Icons.Default.Explore),
         NavigationItem(Screen.Search.route, "Search", Icons.Default.Search),
         NavigationItem(Screen.Downloads.route, "Downloads", Icons.Default.Download),
         NavigationItem(Screen.History.route, "History", Icons.Default.History),
-        NavigationItem(Screen.Profile.route, "Profile", Icons.Default.Person)
+        NavigationItem(Screen.Profile.route, "Me", Icons.Default.Person)
     )
 
-    androidx.compose.foundation.layout.Column {
-        androidx.compose.material3.HorizontalDivider(
+    val palette = com.example.ui.theme.LocalAppThemePalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.navBarBg)
+            .navigationBarsPadding()
+    ) {
+        HorizontalDivider(
             thickness = 0.5.dp,
-            color = SurfaceHighlight
+            color = palette.border
         )
-        NavigationBar(
-            containerColor = SurfaceDark,
-            tonalElevation = 0.dp
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-        items.forEach { item ->
-            val isSelected = currentRoute == item.route
-            NavigationBarItem(
-                icon = {
+            items.forEach { item ->
+                val isSelected = currentRoute == item.route
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(56.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (currentRoute != item.route) {
+                                navController.navigate(item.route) {
+                                    popUpTo(Screen.Home.route) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        }
+                        .testTag("nav_item_${item.route}")
+                ) {
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .width(18.dp)
+                                .height(2.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        listOf(palette.brandAccentEnd, palette.brandBright)
+                                    )
+                                )
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                    } else {
+                        Spacer(modifier = Modifier.height(5.dp))
+                    }
                     Icon(
                         imageVector = item.icon,
-                        contentDescription = item.label
+                        contentDescription = item.label,
+                        tint = if (isSelected) palette.brandBright else TextSecondary,
+                        modifier = Modifier.size(21.dp)
                     )
-                },
-                label = { Text(text = item.label, fontSize = 11.sp) },
-                selected = isSelected,
-                onClick = {
-                    if (currentRoute != item.route) {
-                        navController.navigate(item.route) {
-                            popUpTo(Screen.Home.route) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = Color.White,
-                    selectedTextColor = AccentCyan,
-                    indicatorColor = AccentIndigo,
-                    unselectedIconColor = TextMuted,
-                    unselectedTextColor = TextMuted
-                ),
-                modifier = Modifier.testTag("nav_item_${item.route}")
-            )
-        }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = item.label,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelected) palette.brandBright else TextMuted,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
@@ -554,5 +830,5 @@ fun BottomNavBar(
 data class NavigationItem(
     val route: String,
     val label: String,
-    val icon: androidx.compose.ui.graphics.vector.ImageVector
+    val icon: ImageVector
 )

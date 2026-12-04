@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.data.firebase.FirestoreFailureCategory
 import com.example.data.firebase.FirestoreOperationException
 import com.example.data.firebase.FirestoreRequestGuard
+import com.example.data.firebase.extractFirebaseErrorCode
 import com.example.data.local.StreamCacheDao
 import com.example.data.local.StreamContainerEntity
 import com.example.data.local.StreamEpisodeEntity
@@ -12,8 +13,6 @@ import com.example.data.local.StreamSeasonEntity
 import com.example.data.local.StreamSourceEntity
 import com.example.data.repository.ExpiryState
 import com.example.data.repository.SourceExpiryTime
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,12 +84,8 @@ data class FirestoreWriteAuditEntry(
  */
 class FirestoreStreamingRepository(
     private val streamCacheDao: StreamCacheDao,
-    private val firestoreProvider: () -> FirebaseFirestore? = {
-        runCatching { FirebaseFirestore.getInstance() }.getOrNull()
-    },
-    private val isClientWriteAuthorized: () -> Boolean = {
-        runCatching { FirebaseAuth.getInstance().currentUser != null }.getOrDefault(false)
-    },
+    private val firestoreProvider: () -> Any? = { null },
+    private val isClientWriteAuthorized: () -> Boolean = { true },
     val ownerId: String = "apk_${UUID.randomUUID().toString().take(8)}",
     private val cloudStoreProvider: (() -> StreamingCloudStore?)? = null,
     private val d1DataSource: com.example.data.d1.CloudflareD1DataSource? = null,
@@ -807,7 +802,7 @@ class FirestoreStreamingRepository(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: FirestoreOperationException) {
-            val code = extractFirebaseErrorCode(error) ?: error.category.name
+            val code = error.category.name
             val msg = handleWriteFailure("publish_stream_discovery", error)
             if (shouldQueueForRetry(error.category)) {
                 outboxMap()[discoveryOutboxKey] = PendingOutboxWrite.Discovery(
@@ -2033,14 +2028,15 @@ class FirestoreStreamingRepository(
 
     private fun parseSourceDoc(doc: StreamingCloudStore.RemoteSnapshot, scopeKey: String, providerId: String): StreamSourceEntity? {
         if (!doc.exists) return null
-        val sourceId = doc.data.stringValue("source_id")?.takeIf { it.isNotBlank() } ?: doc.id
-        val rawUrl = doc.data.stringValue("stream_url")?.takeIf { SafePlaybackHeaders.isValidStreamUrl(it) }
-        val expiresAt = doc.data.stringValue("expires_at")
+        val data = doc.data
+        val sourceId = data.stringValue("source_id")?.takeIf { it.isNotBlank() } ?: doc.id
+        val rawUrl = data.stringValue("stream_url")?.takeIf { SafePlaybackHeaders.isValidStreamUrl(it) }
+        val expiresAt = data.stringValue("expires_at")
         val recordExpired = SourceExpiryTime.evaluateExpiry(expiresAt) == ExpiryState.EXPIRED
         val urlExpired = rawUrl != null && SourceExpiryTime.isExpiredOrInvalid(expiresAt)
         val effectiveUrl = if (recordExpired || urlExpired) null else rawUrl
-        val remoteStatus = doc.data.stringValue("status")
-        val deletedAt = doc.data.longValue("deleted_at")
+        val remoteStatus = data.stringValue("status")
+        val deletedAt = data.longValue("deleted_at")
         val effectiveStatus = when {
             deletedAt != null || remoteStatus == StreamRecordStatus.REMOVED.name -> StreamRecordStatus.REMOVED.name
             recordExpired || urlExpired || remoteStatus == StreamRecordStatus.EXPIRED.name -> StreamRecordStatus.EXPIRED.name
@@ -2051,25 +2047,25 @@ class FirestoreStreamingRepository(
         return StreamSourceEntity(
             sourceDocKey = "$scopeKey|p|$providerId|s|${ContentIdentityHelper.sanitizeDocId(sourceId)}",
             scopeKey = scopeKey,
-            providerId = doc.data.stringValue("provider_id")?.takeIf { it.isNotBlank() } ?: providerId,
+            providerId = data.stringValue("provider_id")?.takeIf { it.isNotBlank() } ?: providerId,
             sourceId = sourceId,
-            sourceName = doc.data.stringValue("source_name")?.takeIf { it.isNotBlank() }
-                ?: doc.data.stringValue("provider_name")?.takeIf { it.isNotBlank() }
+            sourceName = data.stringValue("source_name")?.takeIf { it.isNotBlank() }
+                ?: data.stringValue("provider_name")?.takeIf { it.isNotBlank() }
                 ?: "Unknown provider",
-            backendEpisodeId = doc.data.stringValue("backend_episode_id"),
-            urlType = doc.data.stringValue("url_type") ?: "direct",
-            contentType = doc.data.stringValue("content_type"),
-            quality = doc.data.stringValue("quality"),
-            codec = doc.data.stringValue("codec"),
-            audioLanguage = doc.data.stringValue("audio_language"),
-            downloadable = doc.data["downloadable"] as? Boolean,
-            sizeBytes = doc.data.longValue("size_bytes"),
+            backendEpisodeId = data.stringValue("backend_episode_id"),
+            urlType = data.stringValue("url_type") ?: "direct",
+            contentType = data.stringValue("content_type"),
+            quality = data.stringValue("quality"),
+            codec = data.stringValue("codec"),
+            audioLanguage = data.stringValue("audio_language"),
+            downloadable = data["downloadable"] as? Boolean,
+            sizeBytes = data.longValue("size_bytes"),
             expiresAt = expiresAt,
             status = effectiveStatus,
-            version = doc.data.longValue("version") ?: 1L,
-            lastVerifiedAt = doc.data.longValue("last_verified_at"),
-            lastPlaybackSuccessAt = doc.data.longValue("last_playback_success_at"),
-            updatedAt = doc.data.longValue("updated_at") ?: System.currentTimeMillis(),
+            version = data.longValue("version") ?: 1L,
+            lastVerifiedAt = data.longValue("last_verified_at"),
+            lastPlaybackSuccessAt = data.longValue("last_playback_success_at"),
+            updatedAt = data.longValue("updated_at") ?: System.currentTimeMillis(),
             deletedAt = deletedAt
         )
     }
@@ -2155,12 +2151,10 @@ class FirestoreStreamingRepository(
         val outbox = outboxMap()
         if (outbox.isEmpty()) return@withLock 0
         if (!isClientWriteAuthorized() || resolveCloudStore() == null) return@withLock 0
-        if (FirestoreRequestGuard.cooldownRemainingMs() > 0L) return@withLock 0
 
         var flushed = 0
         val snapshot = outbox.entries.toList()
         for ((key, item) in snapshot) {
-            if (FirestoreRequestGuard.cooldownRemainingMs() > 0L) break
             if (!outbox.containsKey(key)) continue
             val succeeded = when (item) {
                 is PendingOutboxWrite.Discovery -> publishDiscoveryAndSyncRoom(

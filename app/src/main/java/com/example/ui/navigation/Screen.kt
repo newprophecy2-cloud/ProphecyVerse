@@ -8,6 +8,12 @@ sealed class Screen(val route: String, val title: String) {
     data object Downloads : Screen("downloads", "Downloads")
     data object Profile : Screen("profile", "Profile")
     data object Settings : Screen("settings", "Settings")
+    data object PremiumCenter : Screen("premium_center", "Premium Center")
+    data object PvWallet : Screen("pv_wallet", "PV Wallet")
+    data object RedeemCenter : Screen("redeem_center", "Redeem Center")
+    data object RedeemStore : Screen("redeem_store", "Redeem Store")
+    data object DeviceManagement : Screen("device_management", "Devices")
+    data object NpVipGallery : Screen("np_vip_gallery", "NP-VIP Gallery")
 
     data object Detail : Screen("detail/{animeId}?seasonNumber={seasonNumber}", "Detail") {
         fun createRoute(animeId: String, seasonNumber: Int? = null): String =

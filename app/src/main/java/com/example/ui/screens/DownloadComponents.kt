@@ -71,12 +71,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.download.DownloadManager
+import com.example.data.download.DownloadUiStatus
 import com.example.data.local.DownloadEntry
 import com.example.data.local.EpisodeEntry
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentGold
 import com.example.ui.theme.AccentIndigo
 import com.example.ui.theme.ErrorRed
+import com.example.ui.theme.MovieBoxBorder
 import com.example.ui.theme.PlayableGreen
 import com.example.ui.theme.SpaceDark
 import com.example.ui.theme.SurfaceDark
@@ -215,8 +217,8 @@ fun CompactDownloadActionRow(
             Surface(
                 onClick = onOpenBatchSheet,
                 shape = RoundedCornerShape(18.dp),
-                color = SurfaceVariantDark,
-                border = BorderStroke(1.dp, SurfaceHighlight),
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, MovieBoxBorder),
                 modifier = Modifier
                     .height(36.dp)
                     .testTag("compact_batch_download_button")
@@ -584,9 +586,9 @@ private fun CurrentEpisodeDownloadContent(
     }
 
     Card(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark),
-        border = BorderStroke(1.dp, SurfaceHighlight),
+        border = BorderStroke(1.dp, MovieBoxBorder),
         modifier = Modifier.fillMaxWidth().testTag("current_episode_download_card")
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
@@ -623,7 +625,7 @@ private fun CurrentEpisodeDownloadContent(
                         }
                     ) {
                         Text(
-                            text = download.downloadStatus,
+                            text = DownloadUiStatus.labelFor(download.downloadStatus),
                             color = when (download.downloadStatus) {
                                 "COMPLETED" -> PlayableGreen
                                 "DOWNLOADING" -> AccentCyan
@@ -1188,7 +1190,7 @@ private fun QueueDownloadsContent(
                 Card(
                     shape = RoundedCornerShape(10.dp),
                     colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark),
-                    border = BorderStroke(1.dp, SurfaceHighlight),
+                    border = BorderStroke(1.dp, MovieBoxBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {

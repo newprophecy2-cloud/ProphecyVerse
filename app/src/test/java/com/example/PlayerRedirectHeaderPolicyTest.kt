@@ -26,4 +26,11 @@ class PlayerRedirectHeaderPolicyTest {
             assertFalse("$it should remain supported", PlayerManager.isRedirectSensitiveHeader(it))
         }
     }
+
+    @Test
+    fun signedCdnCookiesAreRecognizedForHttpsPlayback() {
+        assertTrue(PlayerManager.isSignedCdnCookie("Edge-Cache-Cookie=urlprefix=aHR0cHM6Ly9zYmNkbjM:sign=abc:t=123"))
+        assertTrue(PlayerManager.isSignedCdnCookie("CloudFront-Policy=abc; CloudFront-Signature=def"))
+        assertFalse(PlayerManager.isSignedCdnCookie("JSESSIONID=secret_session_token"))
+    }
 }

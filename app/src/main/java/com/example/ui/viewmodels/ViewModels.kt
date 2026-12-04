@@ -30,6 +30,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import com.example.data.download.DownloadManager
 import com.example.data.local.DownloadEntry
+import com.example.data.remote.NetworkModule
+import com.example.data.remote.moviebox.MovieBoxDubTrack
+import com.example.data.remote.moviebox.MovieBoxProphecyApiService
+import com.example.data.remote.moviebox.MovieBoxSubtitle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +50,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 
 class AppViewModelFactory(private val application: Application) {
@@ -708,8 +713,23 @@ class PlayerViewModel(
         repository.observeEpisodes(animeId, s)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val suggestions: StateFlow<List<AnimeEntry>> = repository.observePopular()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val watchlistEntry: StateFlow<WatchlistEntry?> = repository.observeWatchlistEntry(animeId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _dubTracks = MutableStateFlow<List<MovieBoxDubTrack>>(emptyList())
+    val dubTracks: StateFlow<List<MovieBoxDubTrack>> = _dubTracks.asStateFlow()
+
+    private val _externalSubtitles = MutableStateFlow<List<MovieBoxSubtitle>>(emptyList())
+    val externalSubtitles: StateFlow<List<MovieBoxSubtitle>> = _externalSubtitles.asStateFlow()
+
+    val relatedTitles: StateFlow<List<AnimeEntry>> = combine(animeEntry, repository.observePopular()) { current, pop ->
+        val targetCategory = current?.mediaCategory
+        pop.filter { it.id != animeId }
+            .sortedByDescending { !targetCategory.isNullOrBlank() && it.mediaCategory.equals(targetCategory, ignoreCase = true) }
+            .take(18)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val suggestions: StateFlow<List<AnimeEntry>> = relatedTitles
 
     private val _currentEpisode = MutableStateFlow<EpisodeEntry?>(null)
     val currentEpisode: StateFlow<EpisodeEntry?> = _currentEpisode.asStateFlow()
@@ -756,11 +776,19 @@ class PlayerViewModel(
 
     val liveProgressMap: StateFlow<Map<String, DownloadManager.LiveProgress>> = downloadManager.liveProgressMap
 
-    // Available qualities from actual sources (never fabricated)
-    val availableDownloadQualities: StateFlow<List<String>> = _availableSources.combine(playerManager.availableQualities) { sources, qualities ->
+    // Available qualities from all actual sources and extracted player tracks (no artificial tier cap)
+    val availableDownloadQualities: StateFlow<List<String>> = combine(
+        _availableSources,
+        playerManager.availableQualities
+    ) { sources, qualities ->
         val fromSources = sources.mapNotNull { it.quality?.trim() }.filter { it.isNotBlank() }
-        val fromPlayer = qualities.map { it.label.substringBefore('(').trim() }.filter { it.isNotBlank() && !it.contains("Auto", ignoreCase = true) }
-        (fromSources + fromPlayer).distinct()
+        val fromPlayer = qualities.map { it.label.substringBefore('(').trim() }
+            .filter { it.isNotBlank() && !it.contains("Auto", ignoreCase = true) }
+        (fromSources + fromPlayer)
+            .distinct()
+            .sortedByDescending { q ->
+                Regex("(\\d{3,4})").find(q)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Available audio languages from actual sources (never fabricated)
@@ -830,6 +858,29 @@ class PlayerViewModel(
             }
         }
 
+        // Ensure full title metadata (synopsis, genres, seasons, episodes) hydrates when Watch opens directly from cards
+        viewModelScope.launch {
+            val res = repository.refreshAnimeDetails(animeId, forceRefresh = false)
+            val outcome = res.getOrNull()
+            if (_currentEpisode.value == null &&
+                allEpisodes.value.isEmpty() &&
+                !com.example.data.streaming.ContentIdentityHelper.isMovie(animeEntry.value) &&
+                !initialEpisodeId.startsWith("movie_")
+            ) {
+                _resolutionError.value = outcome?.errorMessage
+                    ?: res.exceptionOrNull()?.message
+                    ?: "No playable episodes found for this title."
+                _isResolving.value = false
+                _resolutionStage.value = ResolutionStage.IDLE
+            }
+        }
+        viewModelScope.launch {
+            val service = NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService ?: return@launch
+            _dubTracks.value = runCatching {
+                withTimeoutOrNull(3000L) { service.fetchDubTracks(animeId) }
+            }.getOrNull().orEmpty()
+        }
+
         // Start either Flat Movie playback immediately or Series Episode playback once Room emits episodes
         viewModelScope.launch {
             combine(animeEntry, repository.observeAllEpisodes(animeId)) { anime, epList -> anime to epList }
@@ -853,11 +904,27 @@ class PlayerViewModel(
                             _currentEpisode.value = movieEp
                             startPlaybackForEpisode(movieEp, preferredSourceId = initialPreferredSourceId)
                         } else if (epList.isNotEmpty()) {
-                            val target = epList.firstOrNull {
-                                it.id == initialEpisodeId ||
-                                    initialEpisodeId in com.example.data.identity.EpisodeSourceEpisodeIds.read(it)
-                            } ?: epList.first()
-                            val matchesRequestedEpisode = target.id == initialEpisodeId ||
+                            val target = if (initialEpisodeId == "auto") {
+                                val lastHistory = runCatching {
+                                    AppDatabase.getInstance(getApplication())
+                                        .playbackHistoryDao()
+                                        .getAllHistoryForAnime(animeId)
+                                        .maxByOrNull { it.lastPlayedAt }
+                                }.getOrNull()
+                                lastHistory?.let { h ->
+                                    epList.firstOrNull {
+                                        it.id == h.episodeId ||
+                                            (it.seasonNumber == h.seasonNumber && it.episodeNumber == h.episodeNumber)
+                                    }
+                                } ?: epList.first()
+                            } else {
+                                epList.firstOrNull {
+                                    it.id == initialEpisodeId ||
+                                        initialEpisodeId in com.example.data.identity.EpisodeSourceEpisodeIds.read(it)
+                                } ?: epList.first()
+                            }
+                            val matchesRequestedEpisode = initialEpisodeId == "auto" ||
+                                target.id == initialEpisodeId ||
                                 initialEpisodeId in com.example.data.identity.EpisodeSourceEpisodeIds.read(target)
                             _currentEpisode.value = target
                             _selectedSeason.value = target.seasonNumber
@@ -895,7 +962,24 @@ class PlayerViewModel(
             if (ep != null && durMs > 0) {
                 val now = System.currentTimeMillis()
                 val deltaSec = (now - lastWatchTimeTrackMs) / 1000
-                if (!playerManager.isPlaying.value) {
+                val isActivelyPlaying = playerManager.isPlaying.value
+                val membershipRepo = com.example.data.membership.MembershipRepository.getInstance(application)
+                val watchCfg = membershipRepo.dynamicConfig.value.watchEarnConfig
+                val qualifyingEvent = membershipRepo.watchEarnTracker.onPlaybackTick(
+                    animeId = animeId,
+                    episodeId = ep.id,
+                    isPlaying = isActivelyPlaying,
+                    positionMs = posMs,
+                    nowMs = now,
+                    configuredIntervalSeconds = watchCfg.rewardDurationSeconds,
+                    minimumQualifyingSeconds = watchCfg.minimumQualifyingSeconds
+                )
+                if (qualifyingEvent != null && watchCfg.enabled) {
+                    viewModelScope.launch {
+                        membershipRepo.submitWatchEarnHeartbeat(qualifyingEvent)
+                    }
+                }
+                if (!isActivelyPlaying) {
                     lastWatchTimeTrackMs = now
                 } else if (deltaSec >= 60) {
                     com.example.data.firebase.AppAnalytics.getInstance(application).recordWatchTime(
@@ -1005,12 +1089,24 @@ class PlayerViewModel(
             try {
                 val db = AppDatabase.getInstance(getApplication())
 
-                // 1. Check if episode is downloaded for offline playback
+                // 1. Check if episode is downloaded for offline playback (public MediaStore URI or app-private file)
                 val download = db.downloadDao().getDownload(episode.id)
                 if (requestGeneration != playbackGeneration) return@launch
-                if (download != null && download.downloadStatus == "COMPLETED" && download.localFilePath != null) {
-                    val file = java.io.File(download.localFilePath)
-                    if (file.exists() && file.length() > 0) {
+                if (download != null && download.downloadStatus == "COMPLETED") {
+                    val publicUri = download.publicMediaUri?.takeIf { it.startsWith("content://") }
+                    val publicReadable = publicUri != null && runCatching {
+                        getApplication<Application>().contentResolver
+                            .openAssetFileDescriptor(android.net.Uri.parse(publicUri), "r")
+                            ?.use { afd -> afd.length > 0L || afd.parcelFileDescriptor != null }
+                            ?: false
+                    }.getOrDefault(false)
+                    val file = download.localFilePath?.let { java.io.File(it) }
+                    val offlinePlayUrl = when {
+                        publicReadable -> publicUri
+                        file != null && file.exists() && file.length() > 0 -> "file://${file.absolutePath}"
+                        else -> null
+                    }
+                    if (offlinePlayUrl != null) {
                         _resolutionStage.value = ResolutionStage.STARTING_PLAYBACK
                         _isResolving.value = false
                         _resolutionStage.value = ResolutionStage.IDLE
@@ -1022,7 +1118,7 @@ class PlayerViewModel(
                         val directData = DirectPlayData(
                             mode = "offline",
                             sourceId = "local_${episode.id}",
-                            playbackUrl = "file://${file.absolutePath}",
+                            playbackUrl = offlinePlayUrl,
                             urlType = "direct",
                             compatibility = "verified"
                         )
@@ -1072,6 +1168,18 @@ class PlayerViewModel(
                             metricsTracker.recordEpisodeSwitchPrep(prepElapsed)
                         }
 
+                        val fetchedSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
+                            runCatching {
+                                withTimeoutOrNull(1200L) {
+                                    mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
+                                }
+                            }.getOrNull()
+                        }.orEmpty()
+                        _externalSubtitles.value = fetchedSubs
+                        val extSubTracks = fetchedSubs.map {
+                            PlayerManager.ExternalSubtitleTrack(name = it.name, url = it.url, language = it.name)
+                        }
+
                         playerManager.initializePlayer(
                             directData = prepared.directData,
                             startPositionMs = lastSavedPos,
@@ -1096,7 +1204,8 @@ class PlayerViewModel(
                             sessionIdentity = PlayerManager.PlaybackSessionIdentity(animeId, episode.seasonNumber, episode.id, requestGeneration),
                             sourceQuality = prepared.source.quality,
                             resolveDurationMs = 0L,
-                            cacheTier = "PRE_RESOLVED"
+                            cacheTier = "PRE_RESOLVED",
+                            externalSubtitles = extSubTracks
                         )
                         preResolveManager.slideWindow(
                             animeId = animeId,
@@ -1253,6 +1362,9 @@ class PlayerViewModel(
         discardPrepared: Boolean
     ) {
         if (requestGeneration != playbackGeneration) return
+        _resolutionError.value = null
+        _isResolving.value = true
+        _resolutionStage.value = ResolutionStage.RESOLVING_PLAYBACK
         val providerId = com.example.data.streaming.ContentIdentityHelper.deterministicProviderId(source.label)
         val recoveryKey = PlaybackRecoveryKey(
             animeId = targetAnimeId,
@@ -1533,6 +1645,18 @@ class PlayerViewModel(
                     metricsTracker.recordEpisodeSwitchPrep(prepElapsed)
                 }
 
+                val fetchedSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
+                    runCatching {
+                        withTimeoutOrNull(1200L) {
+                            mbService.fetchExternalSubtitles(targetAnimeId, episode.seasonNumber, episode.episodeNumber, source.id)
+                        }
+                    }.getOrNull()
+                }.orEmpty()
+                _externalSubtitles.value = fetchedSubs
+                val extSubTracks = fetchedSubs.map {
+                    PlayerManager.ExternalSubtitleTrack(name = it.name, url = it.url, language = it.name)
+                }
+
                 playerManager.initializePlayer(
                     directData = normalizedDirectData,
                     startPositionMs = lastSavedPos,
@@ -1560,7 +1684,8 @@ class PlayerViewModel(
                     sourceQuality = source.quality,
                     resolveDurationMs = resolvedDurationMs,
                     isRecoveryAttempt = isRecoveryAttempt,
-                    cacheTier = resolvedCacheTier
+                    cacheTier = resolvedCacheTier,
+                    externalSubtitles = extSubTracks
                 )
 
                 return
@@ -1597,9 +1722,69 @@ class PlayerViewModel(
         startPlaybackForEpisode(next)
     }
 
+    fun retryInitialOrPlayback() {
+        val ep = _currentEpisode.value
+        if (ep != null) {
+            startPlaybackForEpisode(ep)
+            return
+        }
+        viewModelScope.launch {
+            _resolutionError.value = null
+            _isResolving.value = true
+            _resolutionStage.value = ResolutionStage.FINDING_SOURCES
+            val res = repository.refreshAnimeDetails(animeId, forceRefresh = true)
+            if (_currentEpisode.value == null && allEpisodes.value.isEmpty() &&
+                !com.example.data.streaming.ContentIdentityHelper.isMovie(animeEntry.value) &&
+                !initialEpisodeId.startsWith("movie_")
+            ) {
+                _resolutionError.value = res.getOrNull()?.errorMessage ?: "No playable episodes found for this title."
+                _isResolving.value = false
+                _resolutionStage.value = ResolutionStage.IDLE
+            }
+        }
+    }
+
+    fun toggleWatchlist(status: String = "WATCHING") {
+        viewModelScope.launch {
+            val updated = repository.toggleWatchlist(animeId, status)
+            val cloud = com.example.data.firebase.CloudHistoryRepository.getInstance(getApplication())
+            if (updated == null) {
+                cloud.deleteWatchlistStatus(animeId)
+            } else {
+                cloud.syncWatchlistStatus(
+                    animeId = updated.animeId,
+                    status = updated.status,
+                    isFavorite = updated.isFavorite
+                )
+            }
+        }
+    }
+
+    fun toggleFavorite() {
+        viewModelScope.launch {
+            val updated = repository.toggleFavorite(animeId)
+            com.example.data.firebase.CloudHistoryRepository.getInstance(getApplication())
+                .syncWatchlistStatus(
+                    animeId = updated.animeId,
+                    status = updated.status,
+                    isFavorite = updated.isFavorite
+                )
+        }
+    }
+
     fun startDownload(preferredQuality: String? = null, preferredLanguage: String? = null) {
         val ep = _currentEpisode.value ?: return
         val anime = animeEntry.value ?: return
+        val canHd = com.example.data.membership.MembershipRepository.getInstance(getApplication()).entitlement.value.canUsePremiumBenefits()
+        val effectiveQuality = if (!canHd && preferredQuality != null) {
+            val h = Regex("(\\d{3,4})").find(preferredQuality)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            if (h != null && h > 480) "480p" else preferredQuality
+        } else {
+            preferredQuality
+        }
+        val downloadableSourceId = _activeSource.value
+            ?.takeUnless { it.downloadable == false || activeDirectData?.urlType?.lowercase() in setOf("hls", "dash", "m3u8", "mpd") }
+            ?.id
         downloadManager.startOrResumeDownload(
             animeId = animeId,
             episodeId = ep.id,
@@ -1609,9 +1794,9 @@ class PlayerViewModel(
             animeTitle = anime.preferredTitle,
             posterUrl = anime.posterUrl,
             mediaType = anime.format ?: "anime",
-            preferredQuality = preferredQuality,
+            preferredQuality = effectiveQuality,
             preferredLanguage = preferredLanguage,
-            preferredSourceId = activeSourceId
+            preferredSourceId = downloadableSourceId
         )
     }
 
@@ -1741,11 +1926,37 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     val watchlist: StateFlow<List<WatchlistEntry>> = repository.observeWatchlist()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val catalogEntriesById: StateFlow<Map<String, AnimeEntry>> = combine(
+        repository.observeTrending(),
+        repository.observeSeasonal(),
+        repository.observePopular(),
+        repository.observeMovies(),
+        repository.observeWebSeries()
+    ) { a, b, c, d, e ->
+        (a + b + c + d + e).associateBy { it.id }
+    }.combine(repository.observeKDramas()) { map, k ->
+        map + k.associateBy { it.id }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val watchlistWithEntries: StateFlow<List<Pair<WatchlistEntry, AnimeEntry?>>> =
+        combine(watchlist, catalogEntriesById) { list, byId ->
+            list.map { w -> w to byId[w.animeId] }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val continueWatching: StateFlow<List<PlaybackHistory>> = repository.observeContinueWatching()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val history: StateFlow<List<PlaybackHistory>> = repository.observeHistory()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val historyEpisodeCounts: StateFlow<Map<String, Int>> = repository.observeWatchedEpisodeCounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    fun deleteHistoryItem(animeId: String) {
+        viewModelScope.launch {
+            repository.deleteHistoryForAnime(animeId)
+        }
+    }
 
     fun clearHistory() {
         viewModelScope.launch {

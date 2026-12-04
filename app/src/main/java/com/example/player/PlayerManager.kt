@@ -15,6 +15,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
@@ -97,6 +98,12 @@ class PlayerManager(
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
 
+    private val _resizeMode = MutableStateFlow(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+    val resizeMode: StateFlow<Int> = _resizeMode.asStateFlow()
+
+    private val _subtitleFontScale = MutableStateFlow(1.0f)
+    val subtitleFontScale: StateFlow<Float> = _subtitleFontScale.asStateFlow()
+
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
@@ -150,6 +157,12 @@ class PlayerManager(
     val healthState: StateFlow<PlaybackHealthState> = _healthState.asStateFlow()
 
     internal fun retryTracker(): LogicalPlaybackSessionRetryTracker = sessionRetryTracker
+
+    data class ExternalSubtitleTrack(
+        val name: String,
+        val url: String,
+        val language: String? = null
+    )
 
     data class PlaybackSessionIdentity(
         val animeId: String,
@@ -331,9 +344,36 @@ class PlayerManager(
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+        if (!hdPlaybackAllowed) {
+            created.trackSelectionParameters = created.trackSelectionParameters
+                .buildUpon()
+                .setMaxVideoSize(854, 480)
+                .build()
+        }
         exoPlayer = created
         _exoPlayerInstance.value = created
         return created
+    }
+
+    @Volatile
+    private var hdPlaybackAllowed: Boolean = false
+
+    fun isHdQualityLabel(label: String): Boolean {
+        val lower = label.lowercase()
+        return lower.contains("720") || lower.contains("1080") || lower.contains("1440") ||
+            lower.contains("2160") || lower.contains("4k") || lower.contains("fhd")
+    }
+
+    fun setHdPlaybackAllowed(allowed: Boolean) {
+        hdPlaybackAllowed = allowed
+        val player = exoPlayer ?: return
+        val builder = player.trackSelectionParameters.buildUpon()
+        if (allowed) {
+            builder.clearVideoSizeConstraints()
+        } else {
+            builder.setMaxVideoSize(854, 480)
+        }
+        player.trackSelectionParameters = builder.build()
     }
 
     fun initializePlayer(
@@ -347,7 +387,8 @@ class PlayerManager(
         resolveDurationMs: Long = 0L,
         isRecoveryAttempt: Boolean = false,
         onFailureSignal: ((PlaybackFailureReason) -> Unit)? = null,
-        cacheTier: String? = null
+        cacheTier: String? = null,
+        externalSubtitles: List<ExternalSubtitleTrack> = emptyList()
     ): ExoPlayer {
         resetPlaybackStateForSwitch(resetRetryBudget = !isRecoveryAttempt)
         val cleanPlaybackUrl = directData.playbackUrl.trim()
@@ -440,6 +481,28 @@ class PlayerManager(
 
         val mediaItemBuilder = MediaItem.Builder()
             .setUri(cleanPlaybackUrl)
+
+        if (externalSubtitles.isNotEmpty()) {
+            val subConfigs = externalSubtitles.mapNotNull { sub ->
+                val cleanUrl = sub.url.trim()
+                if (!cleanUrl.startsWith("http")) return@mapNotNull null
+                val lowerUrl = cleanUrl.lowercase()
+                val mime = when {
+                    lowerUrl.contains(".vtt") -> MimeTypes.TEXT_VTT
+                    lowerUrl.contains(".ass") || lowerUrl.contains(".ssa") -> MimeTypes.TEXT_SSA
+                    else -> MimeTypes.APPLICATION_SUBRIP
+                }
+                MediaItem.SubtitleConfiguration.Builder(Uri.parse(cleanUrl))
+                    .setMimeType(mime)
+                    .setLanguage(sub.language ?: sub.name)
+                    .setLabel(sub.name)
+                    .setSelectionFlags(0)
+                    .build()
+            }
+            if (subConfigs.isNotEmpty()) {
+                mediaItemBuilder.setSubtitleConfigurations(subConfigs)
+            }
+        }
 
         if (inferredMimeType != null) {
             mediaItemBuilder.setMimeType(inferredMimeType)
@@ -710,13 +773,10 @@ class PlayerManager(
                     }
                     if (nextAttempt != null) {
                         _playbackDiagnostics.value = _playbackDiagnostics.value.copy(retryCount = nextAttempt)
-                        _errorMessage.value = "Playback link expired or connection dropped. Refreshing..."
-                    } else if (formatOrCodecMsg != null) {
-                        hasUnsupportedTrackError = true
-                        _errorMessage.value = formatOrCodecMsg
-                    } else {
-                        _errorMessage.value = "Source failed to play. Trying alternative source..."
                     }
+                    // Suppress brief error UI flash while automatic source fallback/recovery is running.
+                    _errorMessage.value = null
+                    _isBuffering.value = true
                     onFailureSignalCallback?.invoke(failureReason)
                 } else {
                     val nextRetry = if (isRecoverableLinkFailure) {
@@ -726,15 +786,12 @@ class PlayerManager(
                     }
                     if (nextRetry != null) {
                         _playbackDiagnostics.value = _playbackDiagnostics.value.copy(retryCount = nextRetry)
-                        _errorMessage.value = "Playback link expired or connection dropped. Refreshing..."
+                        _errorMessage.value = null
+                        _isBuffering.value = true
                         onRetryRequested?.invoke()
                     } else if (onPlaybackFailedCallback != null) {
-                        if (formatOrCodecMsg != null) {
-                            hasUnsupportedTrackError = true
-                            _errorMessage.value = formatOrCodecMsg
-                        } else {
-                            _errorMessage.value = "Source failed to play. Trying alternative source..."
-                        }
+                        _errorMessage.value = null
+                        _isBuffering.value = true
                         onPlaybackFailedCallback?.invoke()
                     } else {
                         val msg = formatOrCodecMsg ?: when (failureCategory) {
@@ -844,6 +901,14 @@ class PlayerManager(
                         _errorMessage.value = "Audio format '${option.label}' is not supported on this device."
                         return
                     }
+                    if (option.id.startsWith("video_") && !hdPlaybackAllowed && isHdQualityLabel(option.label)) {
+                        android.widget.Toast.makeText(
+                            context,
+                            "720p & 1080p HD requires Premium or NP-VIP membership.",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                        return
+                    }
                     val override = TrackSelectionOverride(option.trackGroup, listOf(option.trackIndex))
                     val previousParams = player.trackSelectionParameters
                     if (option.id.startsWith("audio_")) {
@@ -935,6 +1000,28 @@ class PlayerManager(
         }
         exoPlayer?.setPlaybackSpeed(speed)
         _playbackSpeed.value = speed
+    }
+
+    fun cycleResizeMode(): String {
+        val next = when (_resizeMode.value) {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        _resizeMode.value = next
+        return when (next) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "Zoom"
+            AspectRatioFrameLayout.RESIZE_MODE_FILL -> "Fill"
+            else -> "Fit"
+        }
+    }
+
+    fun setResizeMode(mode: Int) {
+        _resizeMode.value = mode
+    }
+
+    fun setSubtitleFontScale(scale: Float) {
+        _subtitleFontScale.value = scale.coerceIn(0.75f, 1.5f)
     }
 
     private fun startPositionTicker() {
@@ -1174,9 +1261,15 @@ class PlayerManager(
 
     internal class DiagnosticHttpDataSource(
         private val delegate: HttpDataSource,
-        private val tracker: PlaybackNetworkTracker
+        private val tracker: PlaybackNetworkTracker,
+        private val signedCdnCookie: String? = null
     ) : HttpDataSource by delegate {
         override fun open(dataSpec: DataSpec): Long {
+            if (!signedCdnCookie.isNullOrBlank() &&
+                dataSpec.uri.scheme.equals("https", ignoreCase = true)
+            ) {
+                delegate.setRequestProperty("Cookie", signedCdnCookie)
+            }
             tracker.onRequestStart()
             val length = delegate.open(dataSpec)
             tracker.onResponseHeaders(delegate.responseCode, delegate.responseHeaders)
@@ -1194,10 +1287,11 @@ class PlayerManager(
 
     internal class DiagnosticHttpDataSourceFactory(
         private val delegateFactory: HttpDataSource.Factory,
-        private val tracker: PlaybackNetworkTracker
+        private val tracker: PlaybackNetworkTracker,
+        private val signedCdnCookie: String? = null
     ) : HttpDataSource.Factory {
         override fun createDataSource(): HttpDataSource =
-            DiagnosticHttpDataSource(delegateFactory.createDataSource(), tracker)
+            DiagnosticHttpDataSource(delegateFactory.createDataSource(), tracker, signedCdnCookie)
 
         override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory {
             delegateFactory.setDefaultRequestProperties(defaultRequestProperties)
@@ -1256,14 +1350,19 @@ class PlayerManager(
             val rawHttpFactory = OkHttpDataSource.Factory(okHttpClient)
             val headerMap = LinkedHashMap<String, String>()
             var userAgentConfigured = false
+            var signedCdnCookie: String? = null
             for (headerPair in headers) {
                 if (headerPair.size >= 2) {
                     val key = headerPair[0].trim()
                     val value = headerPair[1].trim()
-                    if (key.isEmpty() || value.isEmpty() ||
-                        value.contains('\r') || value.contains('\n') ||
-                        isRedirectSensitiveHeader(key)
-                    ) {
+                    if (key.isEmpty() || value.isEmpty() || value.contains('\r') || value.contains('\n')) {
+                        continue
+                    }
+                    if (key.equals("Cookie", ignoreCase = true) && isSignedCdnCookie(value)) {
+                        signedCdnCookie = value
+                        continue
+                    }
+                    if (isRedirectSensitiveHeader(key)) {
                         continue
                     }
                     if (key.equals("User-Agent", ignoreCase = true)) {
@@ -1290,7 +1389,7 @@ class PlayerManager(
             if (headerMap.isNotEmpty()) {
                 rawHttpFactory.setDefaultRequestProperties(headerMap)
             }
-            return DiagnosticHttpDataSourceFactory(rawHttpFactory, tracker)
+            return DiagnosticHttpDataSourceFactory(rawHttpFactory, tracker, signedCdnCookie)
         }
 
         /**
@@ -1301,6 +1400,12 @@ class PlayerManager(
             bufferingSeconds: Int,
             hasRecentTransfer: Boolean
         ): Boolean = !hasRecentTransfer && bufferingSeconds >= STALL_NO_DATA_SECONDS
+
+        /** Recognizes signed CDN playback cookies (CloudFront / Google Cloud Edge-Cache-Cookie). */
+        internal fun isSignedCdnCookie(value: String): Boolean =
+            value.contains("CloudFront-", ignoreCase = true) ||
+                value.contains("Edge-Cache-Cookie", ignoreCase = true) ||
+                value.contains("urlprefix=", ignoreCase = true)
 
         /** Custom credential headers are not forwarded through uncontrolled CDN redirects. */
         fun isRedirectSensitiveHeader(headerName: String): Boolean {

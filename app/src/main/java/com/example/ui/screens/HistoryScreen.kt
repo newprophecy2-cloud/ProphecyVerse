@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,24 +17,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -42,10 +44,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.data.local.PlaybackHistory
 import com.example.ui.components.EmptyState
-import com.example.ui.theme.AccentCyan
-import com.example.ui.theme.AccentIndigo
-import com.example.ui.theme.PlayableGreen
+import com.example.ui.theme.ErrorRed
+import com.example.ui.theme.LocalAppThemePalette
+import com.example.ui.theme.MovieBoxBorder
+import com.example.ui.theme.MovieBoxBrand
+import com.example.ui.theme.MovieBoxBrandBright
+import com.example.ui.theme.MovieBoxBrandDarkBg
 import com.example.ui.theme.SpaceDark
 import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.SurfaceHighlight
@@ -54,18 +61,18 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodels.LibraryViewModel
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 @Composable
 fun HistoryScreen(
     viewModel: LibraryViewModel,
-    onAnimeClick: (String) -> Unit = {},
+    onAnimeClick: (String) -> Unit,
     onPlayHistoryClick: (String, String) -> Unit
 ) {
     val history by viewModel.history.collectAsStateWithLifecycle()
-    val dateFormat = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
+    val episodeCounts by viewModel.historyEpisodeCounts.collectAsStateWithLifecycle()
+    val palette = LocalAppThemePalette.current
+    var pendingDeleteItem by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<PlaybackHistory?>(null) }
+    var confirmClearAll by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -76,217 +83,267 @@ fun HistoryScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .background(
+                    Brush.verticalGradient(
+                        listOf(palette.brandDarkBg.copy(alpha = 0.42f), SpaceDark)
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "Watch History",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.History,
+                    contentDescription = null,
+                    tint = palette.brandBright,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Watch History",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+            }
+
             if (history.isNotEmpty()) {
-                IconButton(
-                    onClick = { viewModel.clearHistory() },
+                Surface(
+                    onClick = { confirmClearAll = true },
+                    shape = RoundedCornerShape(6.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(1.dp, MovieBoxBorder),
                     modifier = Modifier.testTag("clear_history_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Clear History",
-                        tint = TextSecondary
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = "Clear History",
+                            tint = ErrorRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Clear",
+                            color = ErrorRed,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
 
         if (history.isEmpty()) {
-            EmptyState(
-                title = "No Playback History",
-                message = "Your played episodes and resume points will be saved here."
-            )
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    title = "No Watch History Yet",
+                    message = "Movies and episodes you stream will appear here so you can resume anytime."
+                )
+            }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 90.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(history, key = { it.id }) { item ->
-                    Card(
+                items(history, key = { it.animeId }) { item ->
+                    MovieBoxHistoryCard(
+                        item = item,
+                        watchedEpisodesCount = episodeCounts[item.animeId] ?: 1,
+                        onTitleClick = { onAnimeClick(item.animeId) },
+                        onResumeClick = { onPlayHistoryClick(item.animeId, item.episodeId) },
+                        onDeleteClick = { pendingDeleteItem = item }
+                    )
+                }
+            }
+        }
+    }
+
+    pendingDeleteItem?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingDeleteItem = null },
+            containerColor = SurfaceDark,
+            title = { Text("Remove History Item", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Delete \"${target.animeTitle ?: target.animeId}\" from your Watch History?",
+                    color = TextSecondary
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        viewModel.deleteHistoryItem(target.animeId)
+                        pendingDeleteItem = null
+                    }
+                ) { Text("Delete", color = ErrorRed, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingDeleteItem = null }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+
+    if (confirmClearAll) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = SurfaceDark,
+            title = { Text("Delete All History", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("Clear your entire Watch History across synced devices?", color = TextSecondary) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        viewModel.clearHistory()
+                        confirmClearAll = false
+                    }
+                ) { Text("Delete All", color = ErrorRed, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { confirmClearAll = false }) {
+                    Text("Cancel", color = TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MovieBoxHistoryCard(
+    item: PlaybackHistory,
+    watchedEpisodesCount: Int,
+    onTitleClick: () -> Unit,
+    onResumeClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    val palette = LocalAppThemePalette.current
+    val progress = if (item.durationMs > 0L) {
+        (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = SurfaceDark,
+        border = BorderStroke(1.dp, palette.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onResumeClick() }
+            .testTag("history_card_${item.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = item.posterUrl,
+                contentDescription = item.animeTitle ?: item.animeId,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .width(60.dp)
+                    .height(84.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(SurfaceVariantDark)
+                    .clickable { onTitleClick() }
+            )
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.animeTitle?.takeIf { it.isNotBlank() } ?: item.animeId,
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                val typeLabel = (item.mediaType ?: "ANIME").uppercase()
+                Text(
+                    text = buildString {
+                        append(typeLabel)
+                        append(" • ")
+                        if (item.seasonNumber > 0) append("S${item.seasonNumber} ")
+                        append("Ep ${item.episodeNumber}")
+                        if (watchedEpisodesCount > 1) append(" ($watchedEpisodesCount eps watched)")
+                    },
+                    color = TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (item.durationMs > 0L) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { progress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { onAnimeClick(item.animeId) }
-                            .testTag("history_card_${item.id}"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Poster Thumbnail
-                            Card(
-                                modifier = Modifier
-                                    .width(70.dp)
-                                    .aspectRatio(0.72f)
-                                    .clip(RoundedCornerShape(8.dp)),
-                                shape = RoundedCornerShape(8.dp)
-                            ) {
-                                if (!item.posterUrl.isNullOrBlank()) {
-                                    coil.compose.AsyncImage(
-                                        model = item.posterUrl,
-                                        contentDescription = item.animeTitle,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(SurfaceHighlight),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayArrow,
-                                            contentDescription = null,
-                                            tint = TextMuted,
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                }
-                            }
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = palette.brandBright,
+                        trackColor = SurfaceHighlight
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${formatHistoryDuration(item.positionMs)} / ${formatHistoryDuration(item.durationMs)}",
+                        color = TextMuted,
+                        fontSize = 10.sp
+                    )
+                }
+            }
 
-                            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(6.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
-                                // Complete Anime / Movie / Series Title
-                                Text(
-                                    text = item.animeTitle ?: "Media Content",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier
+                    .size(34.dp)
+                    .testTag("delete_history_${item.animeId}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Delete History",
+                    tint = ErrorRed.copy(alpha = 0.85f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
 
-                                Spacer(modifier = Modifier.height(3.dp))
-
-                                // Season and Episode info
-                                val seasonText = if (item.mediaType.equals("movie", ignoreCase = true)) {
-                                    "Movie"
-                                } else {
-                                    "Season ${item.seasonNumber} • Episode ${item.episodeNumber}"
-                                }
-                                Text(
-                                    text = seasonText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AccentCyan,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-
-                                if (!item.episodeTitle.isNullOrBlank() && item.episodeTitle != "Episode ${item.episodeNumber}") {
-                                    Text(
-                                        text = item.episodeTitle!!,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        fontSize = 11.sp
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                // Time Position / Duration: e.g. 12:35 / 24:00
-                                val progress = if (item.durationMs > 0) {
-                                    (item.positionMs.toFloat() / item.durationMs.toFloat()).coerceIn(0f, 1f)
-                                } else 0f
-
-                                val timeText = if (item.durationMs > 0) {
-                                    "${formatMillis(item.positionMs)} / ${formatMillis(item.durationMs)}"
-                                } else {
-                                    formatMillis(item.positionMs)
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = timeText,
-                                        color = TextMuted,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = if (item.completed) "Completed" else "${(progress * 100).toInt()}%",
-                                        color = if (item.completed) PlayableGreen else AccentIndigo,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                // Playback Progress Bar
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(SurfaceHighlight)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(progress)
-                                            .height(4.dp)
-                                            .background(if (item.completed) PlayableGreen else AccentCyan)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                Text(
-                                    text = "Watched ${dateFormat.format(Date(item.lastPlayedAt))}",
-                                    color = TextMuted,
-                                    fontSize = 10.sp
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(6.dp))
-
-                            IconButton(
-                                onClick = { onPlayHistoryClick(item.animeId, item.episodeId) },
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .background(AccentIndigo.copy(alpha = 0.2f), CircleShape)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Resume Playback",
-                                    tint = AccentCyan,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
+            Surface(
+                onClick = onResumeClick,
+                shape = RoundedCornerShape(6.dp),
+                color = palette.brand,
+                modifier = Modifier.height(32.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Resume",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
     }
 }
 
-private fun formatMillis(millis: Long): String {
-    val totalSeconds = (millis / 1000).coerceAtLeast(0)
-    val hours = totalSeconds / 3600
-    val minutes = (totalSeconds % 3600) / 60
-    val seconds = totalSeconds % 60
-    return if (hours > 0) {
-        String.format("%d:%02d:%02d", hours, minutes, seconds)
-    } else {
-        String.format("%02d:%02d", minutes, seconds)
-    }
+private fun formatHistoryDuration(ms: Long): String {
+    val sec = (ms / 1000L).coerceAtLeast(0L)
+    val m = sec / 60L
+    val s = sec % 60L
+    return String.format("%d:%02d", m, s)
 }

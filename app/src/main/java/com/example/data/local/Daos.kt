@@ -332,27 +332,52 @@ interface WatchlistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWatchlistEntries(entries: List<WatchlistEntry>)
 
+    @Query("SELECT * FROM watchlist_entries WHERE ownerId = :ownerId ORDER BY updatedAt DESC")
+    fun observeAllWatchlistForOwner(ownerId: String): Flow<List<WatchlistEntry>>
+
+    @Query("SELECT * FROM watchlist_entries WHERE ownerId = :ownerId AND status = :status ORDER BY updatedAt DESC")
+    fun observeWatchlistByStatusForOwner(ownerId: String, status: String): Flow<List<WatchlistEntry>>
+
+    @Query("SELECT * FROM watchlist_entries WHERE ownerId = :ownerId AND isFavorite = 1 ORDER BY updatedAt DESC")
+    fun observeFavoritesForOwner(ownerId: String): Flow<List<WatchlistEntry>>
+
+    @Query("UPDATE watchlist_entries SET ownerId = :toOwnerId WHERE ownerId = :fromOwnerId AND animeId NOT IN (SELECT animeId FROM watchlist_entries WHERE ownerId = :toOwnerId)")
+    suspend fun migrateWatchlistOwner(fromOwnerId: String, toOwnerId: String)
+
     @Query("DELETE FROM watchlist_entries WHERE animeId = :animeId")
     suspend fun deleteWatchlistEntry(animeId: String)
 }
 
 @Dao
+data class AnimeEpisodeCount(
+    val animeId: String,
+    val episodeCount: Int
+)
+
+@Dao
 interface PlaybackHistoryDao {
     @Query("""
         SELECT h.id, h.animeId, h.episodeId, h.seasonNumber, h.episodeNumber, h.episodeTitle,
-               h.positionMs, h.durationMs, h.completed, h.lastPlayedAt,
+               h.positionMs, h.durationMs, h.completed, h.lastPlayedAt, h.ownerId,
                COALESCE(h.animeTitle, a.preferredTitle) AS animeTitle,
                COALESCE(h.posterUrl, a.posterUrl) AS posterUrl,
                COALESCE(h.mediaType, a.format) AS mediaType
         FROM playback_history h
         LEFT JOIN anime_entries a ON h.animeId = a.id
+        WHERE h.lastPlayedAt = (
+            SELECT MAX(h2.lastPlayedAt) FROM playback_history h2 WHERE h2.animeId = h.animeId
+        )
+        GROUP BY h.animeId
         ORDER BY h.lastPlayedAt DESC LIMIT 100
     """)
     fun observeHistory(): Flow<List<PlaybackHistory>>
 
+    @Query("SELECT animeId, COUNT(DISTINCT episodeId) AS episodeCount FROM playback_history GROUP BY animeId")
+    fun observeWatchedEpisodeCounts(): Flow<List<AnimeEpisodeCount>>
+
     @Query("""
         SELECT h.id, h.animeId, h.episodeId, h.seasonNumber, h.episodeNumber, h.episodeTitle,
-               h.positionMs, h.durationMs, h.completed, h.lastPlayedAt,
+               h.positionMs, h.durationMs, h.completed, h.lastPlayedAt, h.ownerId,
                COALESCE(h.animeTitle, a.preferredTitle) AS animeTitle,
                COALESCE(h.posterUrl, a.posterUrl) AS posterUrl,
                COALESCE(h.mediaType, a.format) AS mediaType
@@ -390,6 +415,46 @@ interface PlaybackHistoryDao {
 
     @Query("DELETE FROM playback_history")
     suspend fun clearAllHistory()
+
+    @Query("""
+        SELECT h.id, h.animeId, h.episodeId, h.seasonNumber, h.episodeNumber, h.episodeTitle,
+               h.positionMs, h.durationMs, h.completed, h.lastPlayedAt, h.ownerId,
+               COALESCE(h.animeTitle, a.preferredTitle) AS animeTitle,
+               COALESCE(h.posterUrl, a.posterUrl) AS posterUrl,
+               COALESCE(h.mediaType, a.format) AS mediaType
+        FROM playback_history h
+        LEFT JOIN anime_entries a ON h.animeId = a.id
+        WHERE h.ownerId = :ownerId AND h.lastPlayedAt = (
+            SELECT MAX(h2.lastPlayedAt) FROM playback_history h2 WHERE h2.animeId = h.animeId AND h2.ownerId = :ownerId
+        )
+        GROUP BY h.animeId
+        ORDER BY h.lastPlayedAt DESC LIMIT 100
+    """)
+    fun observeHistoryForOwner(ownerId: String): Flow<List<PlaybackHistory>>
+
+    @Query("""
+        SELECT h.id, h.animeId, h.episodeId, h.seasonNumber, h.episodeNumber, h.episodeTitle,
+               h.positionMs, h.durationMs, h.completed, h.lastPlayedAt, h.ownerId,
+               COALESCE(h.animeTitle, a.preferredTitle) AS animeTitle,
+               COALESCE(h.posterUrl, a.posterUrl) AS posterUrl,
+               COALESCE(h.mediaType, a.format) AS mediaType
+        FROM playback_history h
+        LEFT JOIN anime_entries a ON h.animeId = a.id
+        WHERE h.ownerId = :ownerId AND h.completed = 0 AND h.positionMs > 5000
+        GROUP BY h.animeId
+        ORDER BY h.lastPlayedAt DESC
+        LIMIT 20
+    """)
+    fun observeContinueWatchingForOwner(ownerId: String): Flow<List<PlaybackHistory>>
+
+    @Query("DELETE FROM playback_history WHERE ownerId = :ownerId")
+    suspend fun clearAllHistoryForOwner(ownerId: String)
+
+    @Query("DELETE FROM playback_history WHERE ownerId = :ownerId AND animeId = :animeId")
+    suspend fun deleteHistoryForAnimeAndOwner(ownerId: String, animeId: String)
+
+    @Query("UPDATE playback_history SET ownerId = :toOwnerId WHERE ownerId = :fromOwnerId AND animeId NOT IN (SELECT animeId FROM playback_history WHERE ownerId = :toOwnerId)")
+    suspend fun migrateHistoryOwner(fromOwnerId: String, toOwnerId: String)
 
     @Query("DELETE FROM playback_history WHERE animeId = :animeId")
     suspend fun deleteHistoryForAnime(animeId: String)
@@ -436,6 +501,15 @@ interface DownloadDao {
     @Query("UPDATE download_entries SET animeId = :toAnimeId WHERE animeId = :fromAnimeId")
     suspend fun rekeyAnime(fromAnimeId: String, toAnimeId: String)
 
+    @Query("SELECT * FROM download_entries WHERE ownerId = :ownerId ORDER BY createdAt DESC")
+    fun observeAllDownloadsForOwner(ownerId: String): Flow<List<DownloadEntry>>
+
+    @Query("SELECT * FROM download_entries WHERE ownerId = :ownerId AND downloadStatus = 'COMPLETED' ORDER BY createdAt DESC")
+    fun observeCompletedDownloadsForOwner(ownerId: String): Flow<List<DownloadEntry>>
+
+    @Query("SELECT * FROM download_entries WHERE ownerId = :ownerId AND downloadStatus != 'COMPLETED' ORDER BY createdAt DESC")
+    fun observeActiveDownloadsForOwner(ownerId: String): Flow<List<DownloadEntry>>
+
     @Query("DELETE FROM download_entries WHERE id = :id")
     suspend fun deleteDownload(id: String)
 }
@@ -447,6 +521,12 @@ interface LocalProfileDao {
 
     @Query("SELECT * FROM local_profiles WHERE id = 'default_user' LIMIT 1")
     suspend fun getProfile(): LocalProfile?
+
+    @Query("SELECT * FROM local_profiles WHERE ownerId = :ownerId LIMIT 1")
+    fun observeProfileForOwner(ownerId: String): Flow<LocalProfile?>
+
+    @Query("SELECT * FROM local_profiles WHERE ownerId = :ownerId LIMIT 1")
+    suspend fun getProfileForOwner(ownerId: String): LocalProfile?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfile(profile: LocalProfile)

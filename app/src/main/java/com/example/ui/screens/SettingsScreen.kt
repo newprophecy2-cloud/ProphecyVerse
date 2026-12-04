@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentIndigo
 import com.example.ui.theme.ErrorRed
+import com.example.ui.theme.MovieBoxBorder
 import com.example.ui.theme.PlayableGreen
 import com.example.ui.theme.SpaceDark
 import com.example.ui.theme.SurfaceDark
@@ -99,6 +101,67 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
+        // Theme Management Section
+        item {
+            val membershipRepo = remember { com.example.data.membership.MembershipRepository.getInstance(context) }
+            val entitlement by membershipRepo.entitlement.collectAsState()
+            val currentTheme by membershipRepo.selectedThemeMode.collectAsState()
+            val canUsePrem = entitlement.canUsePremiumBenefits()
+            SettingsCategoryHeader(title = "Theme Management")
+            Spacer(modifier = Modifier.height(8.dp))
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                border = BorderStroke(1.dp, MovieBoxBorder)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.example.ui.theme.AppThemeMode.entries.forEach { mode ->
+                        val selected = currentTheme == mode
+                        val locked = mode.requiresPremium && !canUsePrem
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else SurfaceVariantDark)
+                                .clickable {
+                                    if (locked) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "${mode.displayName} requires Premium or NP-VIP!",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    } else {
+                                        membershipRepo.setThemeMode(mode)
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = mode.displayName + if (locked) " (VIP)" else "",
+                                color = if (selected) MaterialTheme.colorScheme.primary else TextPrimary,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = when {
+                                    selected -> "ACTIVE"
+                                    locked -> "LOCKED"
+                                    else -> "SELECT"
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.primary else TextMuted,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+
         // Account & Cloud Sync Section
         item {
             SettingsCategoryHeader(title = "Account & Cloud Sync")
@@ -109,8 +172,9 @@ fun SettingsScreen(
                     .fillMaxWidth()
                     .clickable { showAccountDialog = true }
                     .testTag("account_settings_card"),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark)
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                border = BorderStroke(1.dp, MovieBoxBorder)
             ) {
                 Row(
                     modifier = Modifier
@@ -231,8 +295,9 @@ fun SettingsScreen(
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark)
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                border = BorderStroke(1.dp, MovieBoxBorder)
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -373,7 +438,8 @@ fun SettingsOptionRow(
             .fillMaxWidth()
             .clickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark)
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        border = BorderStroke(1.dp, MovieBoxBorder)
     ) {
         Row(
             modifier = Modifier
@@ -398,7 +464,8 @@ fun SettingsToggleRow(
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceVariantDark)
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+        border = BorderStroke(1.dp, MovieBoxBorder)
     ) {
         Row(
             modifier = Modifier

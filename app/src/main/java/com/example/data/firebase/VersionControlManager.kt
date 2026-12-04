@@ -11,12 +11,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import com.example.data.cloudflare.CloudflareApiClient
 import com.example.data.metrics.DatabaseMetricsTracker
-import com.google.firebase.FirebaseApp
-import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.FirebaseFirestoreException
-import com.google.firebase.firestore.Source
-import com.google.firebase.Timestamp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +20,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -60,7 +55,7 @@ data class VersionControlConfig(
     val latestVersionName: String = "3.0.1",
     val latestVersionCode: Int = 6,
     val minSupportedVersionCode: Int = 6,
-    val packageName: String = "com.aistudio.prophecyverse.vykqtb",
+    val packageName: String = "com.prophecy.verse",
     val downloads: List<DownloadSource> = emptyList(),
     val sha256: String = "",
     val signingCertificateSha256: String = "",
@@ -359,7 +354,6 @@ internal fun parseVersionControlConfig(
 }
 
 internal fun parseAdminUpdatedAtMillis(value: Any?): Long = when (value) {
-    is Timestamp -> value.toDate().time
     is Number -> value.toLong()
     else -> 0L
 }
@@ -399,52 +393,24 @@ internal data class VersionVerificationFailure(
 
 internal fun classifyVersionVerificationFailure(error: Throwable): VersionVerificationFailure {
     if (error is CancellationException) throw error
-    val firebaseError = generateSequence(error) { it.cause }
-        .filterIsInstance<FirebaseFirestoreException>()
-        .firstOrNull()
-    val guardedFailure = generateSequence(error) { it.cause }
-        .filterIsInstance<FirestoreOperationException>()
-        .firstOrNull()
     val rootCause = generateSequence(error) { it.cause }.last()
     val kind = when {
-        guardedFailure?.category == FirestoreFailureCategory.RESOURCE_EXHAUSTED ||
-            firebaseError?.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED -> VersionVerificationFailureKind.RESOURCE_EXHAUSTED
-        firebaseError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED -> VersionVerificationFailureKind.PERMISSION
-        firebaseError?.code == FirebaseFirestoreException.Code.UNAUTHENTICATED -> VersionVerificationFailureKind.AUTHENTICATION
-        firebaseError?.code == FirebaseFirestoreException.Code.NOT_FOUND -> VersionVerificationFailureKind.NOT_FOUND
-        firebaseError?.code == FirebaseFirestoreException.Code.FAILED_PRECONDITION -> VersionVerificationFailureKind.CONFIGURATION
-        firebaseError?.code == FirebaseFirestoreException.Code.DEADLINE_EXCEEDED -> VersionVerificationFailureKind.TIMEOUT
-        guardedFailure?.category == FirestoreFailureCategory.UNAVAILABLE ||
-            firebaseError?.code == FirebaseFirestoreException.Code.UNAVAILABLE ||
-            firebaseError?.code == FirebaseFirestoreException.Code.ABORTED -> VersionVerificationFailureKind.UNAVAILABLE
-        guardedFailure?.category == FirestoreFailureCategory.NETWORK_ERROR -> VersionVerificationFailureKind.NETWORK
-        firebaseError?.code == FirebaseFirestoreException.Code.CANCELLED -> VersionVerificationFailureKind.CANCELLED
         rootCause is SocketTimeoutException -> VersionVerificationFailureKind.TIMEOUT
         rootCause is UnknownHostException || rootCause is ConnectException -> VersionVerificationFailureKind.NETWORK
         rootCause is SSLException || rootCause is CertificateException -> VersionVerificationFailureKind.NETWORK
         error is IllegalArgumentException -> VersionVerificationFailureKind.PARSING
-        error is IllegalStateException && error.message.orEmpty().contains(
-            "firebase|firebaseapp|initialize|options".toRegex(RegexOption.IGNORE_CASE)
-        ) -> VersionVerificationFailureKind.CONFIGURATION
         else -> VersionVerificationFailureKind.UNEXPECTED
     }
     val message = when (kind) {
-        VersionVerificationFailureKind.RESOURCE_EXHAUSTED -> "Firestore quota is temporarily exhausted. Local features remain available; retry after the cooldown."
-        VersionVerificationFailureKind.PERMISSION -> "Access to the version configuration was denied. Contact support or retry later."
-        VersionVerificationFailureKind.UNAVAILABLE -> "The version service is currently unavailable. Check your connection and retry later."
         VersionVerificationFailureKind.NETWORK -> "Unable to reach the version service. Check your connection and retry."
         VersionVerificationFailureKind.TIMEOUT -> "The version service timed out. Check your connection and retry."
-        VersionVerificationFailureKind.AUTHENTICATION -> "The version service authentication failed. Retry later."
-        VersionVerificationFailureKind.CONFIGURATION -> "The version service is not configured correctly. Retry later."
-        VersionVerificationFailureKind.NOT_FOUND -> "The version configuration was not found. Retry later."
-        VersionVerificationFailureKind.CANCELLED -> "Version verification was cancelled. Retry when ready."
         VersionVerificationFailureKind.PARSING -> "Version configuration is invalid. Retry later."
-        VersionVerificationFailureKind.UNEXPECTED -> "Version verification failed unexpectedly. Retry later."
+        else -> "Version verification failed unexpectedly. Retry later."
     }
     return VersionVerificationFailure(
         kind, message,
-        kind == VersionVerificationFailureKind.UNAVAILABLE || kind == VersionVerificationFailureKind.NETWORK || kind == VersionVerificationFailureKind.TIMEOUT,
-        firebaseError?.code?.name, error.javaClass.simpleName, rootCause.javaClass.simpleName
+        kind == VersionVerificationFailureKind.NETWORK || kind == VersionVerificationFailureKind.TIMEOUT,
+        null, error.javaClass.simpleName, rootCause.javaClass.simpleName
     )
 }
 
@@ -458,11 +424,14 @@ sealed class ApkDownloadState {
 
 class VersionControlManager private constructor(private val context: Context) {
     private val metricsTracker: DatabaseMetricsTracker = DatabaseMetricsTracker.getInstance()
-    private val firestore: FirebaseFirestore by lazy { FirebaseFirestore.getInstance() }
     private val scope = CoroutineScope(Dispatchers.IO)
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val _versionState = MutableStateFlow<VersionCheckState>(VersionCheckState.Checking)
@@ -545,31 +514,17 @@ class VersionControlManager private constructor(private val context: Context) {
             val startedAt = SystemClock.elapsedRealtime()
             logVersionCheck("START", startedAt)
             try {
-                val snapshot = try {
-                    FirestoreRequestGuard.execute("read app version configuration") {
-                        firestore.collection("app_config")
-                            .document("version_control")
-                            .get(Source.SERVER)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    val failure = classifyVersionVerificationFailure(e)
-                    logVersionCheck("FAILED", startedAt, failure)
-                    _versionState.value = verificationFailureFallback(readCachedVerification(), getDefaultConfig())
-                    return@launch
-                }
-                metricsTracker.recordFirestoreQuery(if (snapshot.exists()) 1L else 0L)
-                metricsTracker.recordFirestoreRead(1L)
-                if (!snapshot.exists()) {
-                    logVersionCheck("FAILED", startedAt, message = "DOCUMENT_NOT_FOUND")
+                val resp = CloudflareApiClient.get(context, "/v1/app-config/version-control", authenticated = false)
+                val vcJson = resp.optJSONObject("versionControl")
+                if (!resp.optBoolean("ok", false) || vcJson == null) {
+                    logVersionCheck("FAILED", startedAt, message = resp.optString("error", "DOCUMENT_NOT_FOUND"))
                     _versionState.value = readCachedVerification()
                         ?: VersionCheckState.UpToDate(getDefaultConfig())
                     return@launch
                 }
-
+                val rawMap = jsonObjectToMap(vcJson)
                 when (val parsed = parseVersionControlConfig(
-                    rawData = snapshot.data,
+                    rawData = rawMap,
                     expectedPackageName = BuildConfig.APPLICATION_ID,
                     currentVersionCode = currentVersionCode,
                     currentVersionName = currentVersionName
@@ -593,7 +548,6 @@ class VersionControlManager private constructor(private val context: Context) {
                         )
                     }
                 }
-
             } catch (e: CancellationException) {
                 logVersionCheck("CANCELLED", startedAt, message = "CancellationException")
                 throw e
@@ -606,21 +560,38 @@ class VersionControlManager private constructor(private val context: Context) {
         }
     }
 
+    private fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+        val map = mutableMapOf<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.opt(k)
+            map[k] = when (v) {
+                JSONObject.NULL -> null
+                is JSONObject -> jsonObjectToMap(v)
+                is JSONArray -> (0 until v.length()).map { i ->
+                    val item = v.opt(i)
+                    if (item is JSONObject) jsonObjectToMap(item) else item
+                }
+                else -> v
+            }
+        }
+        return map
+    }
+
     private fun logVersionCheck(
         result: String,
         startedAt: Long,
         failure: VersionVerificationFailure? = null,
         message: String? = null
     ) {
-        val firebaseProject = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull() ?: "unknown"
         val duration = SystemClock.elapsedRealtime() - startedAt
         Log.i(
             TAG,
-            "[VERSION_CHECK] result=$result project=$firebaseProject package=${BuildConfig.APPLICATION_ID} " +
-                "path=app_config/version_control source=SERVER durationMs=$duration " +
-                "exception=${failure?.exceptionClass ?: "none"} firebaseCode=${failure?.firebaseCode ?: "none"} " +
-                "rootCause=${failure?.rootCauseClass ?: "none"} installedCode=$currentVersionCode " +
-                "finalState=${message ?: failure?.kind?.name ?: "CHECKING"}"
+            "[VERSION_CHECK] result=$result provider=cloudflare package=${BuildConfig.APPLICATION_ID} " +
+                "path=/v1/app-config/version-control durationMs=$duration " +
+                "exception=${failure?.exceptionClass ?: "none"} " +
+                "installedCode=$currentVersionCode finalState=${message ?: failure?.kind?.name ?: "CHECKING"}"
         )
     }
 
@@ -646,33 +617,46 @@ class VersionControlManager private constructor(private val context: Context) {
                 val targetFile = File(apkDir, "ProphecyVerse_v${expectedConfig.latestVersionName}.apk")
                 if (targetFile.exists()) targetFile.delete()
 
-                val request = Request.Builder().url(source.url).build()
-                val response = httpClient.newCall(request).execute()
-                if (!response.isSuccessful) {
-                    _apkDownloadState.value = ApkDownloadState.Error("Server returned code ${response.code}")
-                    return@launch
+                val request = Request.Builder()
+                    .url(source.url)
+                    .header("User-Agent", "ProphecyVerse/${BuildConfig.VERSION_NAME} (Android)")
+                    .build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        _apkDownloadState.value = ApkDownloadState.Error("Download server returned HTTP ${response.code}.")
+                        return@launch
+                    }
+                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("text/html")) {
+                        _apkDownloadState.value = ApkDownloadState.Error("Download link returned a web page instead of an APK file.")
+                        return@launch
+                    }
+
+                    val body = response.body ?: throw IllegalStateException("Empty download body")
+                    val totalBytes = body.contentLength()
+                    var downloaded = 0L
+                    body.byteStream().use { inputStream ->
+                        FileOutputStream(targetFile).use { outputStream ->
+                            val buffer = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = inputStream.read(buffer)
+                                if (read == -1) break
+                                outputStream.write(buffer, 0, read)
+                                downloaded += read
+
+                                val percent = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
+                                _apkDownloadState.value = ApkDownloadState.Downloading(percent, downloaded, totalBytes)
+                            }
+                            outputStream.flush()
+                        }
+                    }
+
+                    if (downloaded <= 0L || (totalBytes > 0L && downloaded < totalBytes)) {
+                        targetFile.delete()
+                        _apkDownloadState.value = ApkDownloadState.Error("Download interrupted (${downloaded}/${totalBytes} bytes). Please retry.")
+                        return@launch
+                    }
                 }
-
-                val body = response.body ?: throw IllegalStateException("Empty download body")
-                val totalBytes = body.contentLength()
-                val inputStream = body.byteStream()
-                val outputStream = FileOutputStream(targetFile)
-
-                val buffer = ByteArray(16 * 1024)
-                var downloaded = 0L
-                while (true) {
-                    val read = inputStream.read(buffer)
-                    if (read == -1) break
-                    outputStream.write(buffer, 0, read)
-                    downloaded += read
-
-                    val percent = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt() else 0
-                    _apkDownloadState.value = ApkDownloadState.Downloading(percent, downloaded, totalBytes)
-                }
-
-                outputStream.flush()
-                outputStream.close()
-                inputStream.close()
 
                 _apkDownloadState.value = ApkDownloadState.Verifying
 
@@ -743,6 +727,15 @@ class VersionControlManager private constructor(private val context: Context) {
             return
         }
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                val permIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(permIntent)
+                _apkDownloadState.value = ApkDownloadState.Error("Please allow 'Install unknown apps' for Prophecy Verse, then tap Install again.")
+                return
+            }
             val contentUri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",

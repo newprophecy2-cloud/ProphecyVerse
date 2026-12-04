@@ -25,6 +25,7 @@
 -keep @com.squareup.moshi.JsonClass class * { *; }
 -keep class com.example.data.d1.** { *; }
 -keep class com.example.data.remote.** { *; }
+-keep class com.example.data.membership.** { *; }
 -keepclasseswithmembers class * {
     @retrofit2.http.* <methods>;
 }

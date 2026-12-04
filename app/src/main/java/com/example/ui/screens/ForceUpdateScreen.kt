@@ -193,7 +193,7 @@ fun UpdateCard(
 
             // Title
             Text(
-                text = if (isMandatory) "Mandatory V3 Update" else "New Version Available",
+                text = if (isMandatory) "Mandatory Update" else "New Version Available",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -358,14 +358,14 @@ fun UpdateCard(
                             .fillMaxWidth()
                             .height(50.dp)
                             .testTag("install_apk_button"),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = PlayableGreen)
                     ) {
-                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = SpaceDark)
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = Color.White)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Install Verified Update",
-                            color = SpaceDark,
+                            color = Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )
@@ -451,7 +451,7 @@ fun DownloadSourceButton(
         colors = ButtonDefaults.buttonColors(
             containerColor = when {
                 isTelegram -> Color(0xFF229ED9) // Official Telegram Cyan-Blue
-                isDirect -> AccentCyan
+                isDirect -> AccentIndigo
                 else -> AccentIndigo
             }
         )
@@ -467,7 +467,7 @@ fun DownloadSourceButton(
                     else -> Icons.Default.Language
                 },
                 contentDescription = null,
-                tint = if (isDirect) SpaceDark else Color.White,
+                tint = Color.White,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(8.dp))
@@ -479,7 +479,7 @@ fun DownloadSourceButton(
                         else -> "Official Website Download"
                     }
                 },
-                color = if (isDirect) SpaceDark else Color.White,
+                color = Color.White,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp
             )
@@ -571,14 +571,14 @@ fun VerificationFailedCard(
                     .fillMaxWidth()
                     .height(48.dp)
                     .testTag("retry_version_check_button"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo)
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = null, tint = SpaceDark)
+                Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Retry Connection",
-                    color = SpaceDark,
+                    color = Color.White,
                     fontWeight = FontWeight.Bold
                 )
             }

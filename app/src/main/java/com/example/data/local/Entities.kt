@@ -138,14 +138,19 @@ data class SearchResultRef(
     val fetchTime: Long = System.currentTimeMillis()
 )
 
-@Entity(tableName = "watchlist_entries")
+@Entity(
+    tableName = "watchlist_entries",
+    indices = [Index(value = ["ownerId"])]
+)
 data class WatchlistEntry(
     @PrimaryKey val animeId: String,
     val status: String, // "WATCHING", "PLANNING", "COMPLETED", "DROPPED"
     val isFavorite: Boolean = false,
     val userScore: Int? = null,
     val addedAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "'guest'")
+    val ownerId: String = "guest"
 )
 
 @Entity(
@@ -153,7 +158,9 @@ data class WatchlistEntry(
     indices = [
         Index(value = ["animeId"]),
         Index(value = ["lastPlayedAt"]),
-        Index(value = ["animeId", "episodeId"], unique = true)
+        Index(value = ["animeId", "episodeId"], unique = true),
+        Index(value = ["ownerId"]),
+        Index(value = ["ownerId", "animeId"])
     ]
 )
 data class PlaybackHistory(
@@ -172,7 +179,9 @@ data class PlaybackHistory(
     val posterUrl: String? = null,
     @ColumnInfo(defaultValue = "NULL")
     val mediaType: String? = null,
-    val lastPlayedAt: Long = System.currentTimeMillis()
+    val lastPlayedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "'guest'")
+    val ownerId: String = "guest"
 )
 
 @Entity(tableName = "user_preferences")
@@ -185,7 +194,8 @@ data class UserPreference(
     tableName = "download_entries",
     indices = [
         Index(value = ["animeId"]),
-        Index(value = ["downloadStatus"])
+        Index(value = ["downloadStatus"]),
+        Index(value = ["ownerId"])
     ]
 )
 data class DownloadEntry(
@@ -207,21 +217,35 @@ data class DownloadEntry(
     val quality: String? = null,
     @ColumnInfo(defaultValue = "NULL")
     val audioLanguage: String? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    @ColumnInfo(defaultValue = "'INTERNAL_APP_STORAGE'")
+    val storageDestination: String = "INTERNAL_APP_STORAGE",
+    @ColumnInfo(defaultValue = "NULL")
+    val publicMediaUri: String? = null,
+    @ColumnInfo(defaultValue = "NULL")
+    val publicRelativePath: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "'guest'")
+    val ownerId: String = "guest"
 ) {
     val isCompleted: Boolean get() = downloadStatus == "COMPLETED"
     val isDownloading: Boolean get() = downloadStatus == "DOWNLOADING"
     val isPaused: Boolean get() = downloadStatus == "PAUSED"
+    val isPublicMobileStorage: Boolean get() = storageDestination == "PUBLIC_MEDIA_STORAGE"
     val episodeId: String get() = id
     val progressPercent: Int get() = if (totalBytes > 0L) ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
     val formattedSpeed: String get() = "Active"
 }
 
-@Entity(tableName = "local_profiles")
+@Entity(
+    tableName = "local_profiles",
+    indices = [Index(value = ["ownerId"])]
+)
 data class LocalProfile(
     @PrimaryKey val id: String = "default_user",
     val name: String = "Anime Explorer",
     val avatarId: String = "avatar_pirate",
     val bio: String = "Prophecy Verse Streamer",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "'guest'")
+    val ownerId: String = "guest"
 )

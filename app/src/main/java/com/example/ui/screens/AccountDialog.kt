@@ -101,6 +101,7 @@ fun AccountDialog(
     val pendingDownload by authManager.pendingDownload.collectAsState()
 
     var isLoginMode by remember { mutableStateOf(initialLoginMode) }
+    var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -327,18 +328,18 @@ fun AccountDialog(
                                 .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("sync_cloud_button"),
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
-                            shape = RoundedCornerShape(10.dp)
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
                             if (isSyncing) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = SpaceDark)
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(imageVector = Icons.Default.Sync, contentDescription = null, tint = SpaceDark, modifier = Modifier.size(18.dp))
+                                    Icon(imageVector = Icons.Default.Sync, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = "Sync Cloud Watch History",
-                                        color = SpaceDark,
+                                        color = Color.White,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
@@ -462,6 +463,32 @@ fun AccountDialog(
                             }
                         }
 
+                        if (!isLoginMode) {
+                            OutlinedTextField(
+                                value = fullName,
+                                onValueChange = { fullName = it; errorMessage = null },
+                                label = { Text("Full Name") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Person, contentDescription = "Full Name", tint = AccentCyan)
+                                },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = AccentCyan,
+                                    unfocusedBorderColor = SurfaceHighlight,
+                                    focusedTextColor = TextPrimary,
+                                    unfocusedTextColor = TextPrimary,
+                                    focusedLabelColor = AccentCyan,
+                                    unfocusedLabelColor = TextMuted
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_name_input"),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+
                         OutlinedTextField(
                             value = email,
                             onValueChange = { email = it; errorMessage = null },
@@ -561,6 +588,10 @@ fun AccountDialog(
 
                         Button(
                             onClick = {
+                                if (!isLoginMode && fullName.trim().length < 2) {
+                                    errorMessage = "Please enter your name (at least 2 characters)."
+                                    return@Button
+                                }
                                 if (email.isBlank() || password.length < 6) {
                                     errorMessage = "Please enter a valid email and 6+ character password."
                                     return@Button
@@ -575,7 +606,7 @@ fun AccountDialog(
                                     val res = if (isLoginMode) {
                                         authManager.loginWithEmail(email, password)
                                     } else {
-                                        authManager.registerWithEmail(email, password)
+                                        authManager.registerWithEmail(email, password, fullName.trim())
                                     }
                                     if (res.isSuccess) {
                                         CloudHistoryRepository.getInstance(context).pullCloudHistoryAndWatchlist(force = true)
@@ -622,15 +653,15 @@ fun AccountDialog(
                                 .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("auth_submit_button"),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo)
                         ) {
                             if (isLoading) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = SpaceDark)
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
                             } else {
                                 Text(
                                     text = if (isLoginMode) "Sign In" else "Create Account & Unlock Downloads",
-                                    color = SpaceDark,
+                                    color = Color.White,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -733,12 +764,12 @@ fun AccountDialog(
                         }
                     },
                     enabled = !resetLoading,
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo)
                 ) {
                     if (resetLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = SpaceDark)
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), color = Color.White)
                     } else {
-                        Text("Send Link", color = SpaceDark)
+                        Text("Send Link", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             },
