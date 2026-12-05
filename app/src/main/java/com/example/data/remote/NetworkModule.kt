@@ -431,6 +431,32 @@ object NetworkModule {
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .callTimeout(35, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val orig = chain.request()
+                val ctx = appContext
+                val token = if (ctx != null) {
+                    kotlinx.coroutines.runBlocking {
+                        com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx)
+                    }
+                } else null
+                val reqBuilder = orig.newBuilder()
+                if (!token.isNullOrBlank()) {
+                    reqBuilder.header("Authorization", "Bearer $token")
+                }
+                val resp = chain.proceed(reqBuilder.build())
+                if ((resp.code == 401 || resp.code == 403) && ctx != null) {
+                    resp.close()
+                    com.example.data.cloudflare.CloudflareApiClient.clearAttestedSession(ctx)
+                    val freshToken = kotlinx.coroutines.runBlocking {
+                        com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx, forceRefresh = true)
+                    }
+                    val retryReq = orig.newBuilder().apply {
+                        if (!freshToken.isNullOrBlank()) header("Authorization", "Bearer $freshToken")
+                    }.build()
+                    return@addInterceptor chain.proceed(retryReq)
+                }
+                resp
+            }
             .build()
     }
 

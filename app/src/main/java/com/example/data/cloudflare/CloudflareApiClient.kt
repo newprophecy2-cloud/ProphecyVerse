@@ -24,8 +24,13 @@ object CloudflareApiClient {
     private const val KEY_EMAIL = "email"
     private const val KEY_IS_GUEST = "is_guest"
     private const val KEY_GUEST_UID = "guest_uid"
+    private const val KEY_ATTESTED_TOKEN = "attested_access_token"
+    private const val KEY_ATTESTED_REFRESH = "attested_refresh_token"
+    private const val KEY_ATTESTED_EXP_MS = "attested_expires_at_ms"
+    private const val KEY_ATTESTED_UID = "attested_uid"
 
     private val authMutex = Mutex()
+    private val attestMutex = Mutex()
     @Volatile
     var onUnauthorizedListener: (() -> Unit)? = null
 
@@ -71,9 +76,71 @@ object CloudflareApiClient {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .remove(KEY_UID)
             .remove(KEY_EMAIL)
+            .remove(KEY_ATTESTED_TOKEN)
+            .remove(KEY_ATTESTED_REFRESH)
+            .remove(KEY_ATTESTED_EXP_MS)
+            .remove(KEY_ATTESTED_UID)
             .putBoolean(KEY_IS_GUEST, true)
             .apply()
         runCatching { com.example.data.membership.WatchTimeTracker.getInstance(context).onAccountChanged() }
+    }
+
+    fun clearAttestedSession(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .remove(KEY_ATTESTED_TOKEN)
+            .remove(KEY_ATTESTED_EXP_MS)
+            .apply()
+    }
+
+    suspend fun ensureAttestedSession(context: Context, forceRefresh: Boolean = false): String? {
+        val uid = getUid(context) ?: run {
+            ensureSession(context)
+            getUid(context)
+        }
+        return attestMutex.withLock {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val cachedToken = prefs.getString(KEY_ATTESTED_TOKEN, null)
+            val cachedExp = prefs.getLong(KEY_ATTESTED_EXP_MS, 0L)
+            val cachedUid = prefs.getString(KEY_ATTESTED_UID, null)
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && !cachedToken.isNullOrBlank() && cachedUid == uid && now + 60_000L < cachedExp) {
+                return@withLock cachedToken
+            }
+
+            // Try refresh token rotation first if UID matches
+            val refreshTok = prefs.getString(KEY_ATTESTED_REFRESH, null)
+            if (!refreshTok.isNullOrBlank() && cachedUid == uid) {
+                val refRes = postRaw("/v1/auth/refresh", JSONObject().put("refreshToken", refreshTok), token = null)
+                val nextAccess = refRes.optString("accessToken")
+                val nextRefresh = refRes.optString("refreshToken")
+                val expSec = refRes.optLong("expiresInSec", 21600L)
+                if (refRes.optBoolean("ok", false) && nextAccess.isNotBlank()) {
+                    prefs.edit()
+                        .putString(KEY_ATTESTED_TOKEN, nextAccess)
+                        .putString(KEY_ATTESTED_REFRESH, nextRefresh.ifBlank { refreshTok })
+                        .putLong(KEY_ATTESTED_EXP_MS, now + expSec * 1000L)
+                        .putString(KEY_ATTESTED_UID, uid)
+                        .apply()
+                    return@withLock nextAccess
+                }
+            }
+
+            // Perform fresh challenge-response APK attestation
+            val attRes = attestOfficialApkSession(context)
+            val accessToken = attRes.optString("accessToken")
+            val newRefresh = attRes.optString("refreshToken")
+            val expSec = attRes.optLong("expiresInSec", 21600L)
+            if (attRes.optBoolean("ok", false) && accessToken.isNotBlank()) {
+                prefs.edit()
+                    .putString(KEY_ATTESTED_TOKEN, accessToken)
+                    .putString(KEY_ATTESTED_REFRESH, newRefresh)
+                    .putLong(KEY_ATTESTED_EXP_MS, now + expSec * 1000L)
+                    .putString(KEY_ATTESTED_UID, uid)
+                    .apply()
+                return@withLock accessToken
+            }
+            null
+        }
     }
 
     suspend fun ensureSession(context: Context): String? = authMutex.withLock {
