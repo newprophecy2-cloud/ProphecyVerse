@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -138,6 +139,10 @@ fun ProfileScreen(
     var isSyncingCloud by remember { mutableStateOf(false) }
     var showAccountDialog by remember { mutableStateOf(false) }
     var accountDialogInitialLogin by remember { mutableStateOf(true) }
+    var lockedFeatureInfo by remember { mutableStateOf<com.example.ui.components.FeatureLockInfo?>(null) }
+    var lockedFeatureOnUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val isGuestAccount = authState !is AuthState.Authenticated
+    val canUsePremium = entitlement.canUsePremiumBenefits()
 
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val watchlist by viewModel.watchlist.collectAsStateWithLifecycle()
@@ -489,7 +494,23 @@ fun ProfileScreen(
             )
             Spacer(modifier = Modifier.height(14.dp))
             Surface(
-                onClick = onNavigateToPvWallet,
+                onClick = {
+                    if (isGuestAccount) {
+                        lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                            title = "Daily Claim Locked",
+                            requirementBadge = "Requires: Registered Account",
+                            message = "Guest accounts cannot claim Daily Bonus coins. Sign in or create a free account to unlock Daily Claim & Streak Rewards!",
+                            primaryActionLabel = "Sign In / Register",
+                            isGoldAccent = false
+                        )
+                        lockedFeatureOnUnlock = {
+                            accountDialogInitialLogin = false
+                            showAccountDialog = true
+                        }
+                    } else {
+                        onNavigateToPvWallet()
+                    }
+                },
                 shape = RoundedCornerShape(12.dp),
                 color = Color.Transparent,
                 border = BorderStroke(
@@ -559,15 +580,28 @@ fun ProfileScreen(
                     }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (isGolden) Color(0xFFFFC107) else palette.brand
+                        color = if (isGuestAccount) Color(0xFF2B2F36) else if (isGolden) Color(0xFFFFC107) else palette.brand
                     ) {
-                        Text(
-                            text = "CLAIM",
-                            color = if (isGolden) Color(0xFF1A1200) else Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+                        ) {
+                            if (isGuestAccount) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Locked",
+                                    tint = Color(0xFFFFD54F),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = if (isGuestAccount) "LOCKED" else "CLAIM",
+                                color = if (isGuestAccount) Color(0xFFFFD54F) else if (isGolden) Color(0xFF1A1200) else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
                     }
                 }
             }
@@ -642,10 +676,39 @@ fun ProfileScreen(
             ) {
                 Column {
                     ProfileMenuRow(
-                        icon = Icons.Default.Download,
+                        icon = if (!canUsePremium) Icons.Default.Lock else Icons.Default.Download,
                         title = "Downloads",
-                        subtitle = "Offline movies & episodes",
-                        onClick = onNavigateToDownloads
+                        subtitle = when {
+                            isGuestAccount -> "Locked • Sign in & Premium required"
+                            !canUsePremium -> "Locked • Premium / NP-VIP required"
+                            else -> "Offline movies & episodes"
+                        },
+                        onClick = {
+                            if (isGuestAccount) {
+                                lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                    title = "Downloads Locked",
+                                    requirementBadge = "Requires: Premium / NP-VIP",
+                                    message = "Guest accounts cannot download videos offline. Sign in and upgrade to Premium or NP-VIP to unlock downloads!",
+                                    primaryActionLabel = "Sign In / Register",
+                                    isGoldAccent = true
+                                )
+                                lockedFeatureOnUnlock = {
+                                    accountDialogInitialLogin = false
+                                    showAccountDialog = true
+                                }
+                            } else if (!canUsePremium) {
+                                lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                    title = "Downloads Locked",
+                                    requirementBadge = "Requires: Premium / NP-VIP",
+                                    message = "Offline video downloads (720p/1080p) are exclusive to Premium and NP-VIP members. Upgrade in Premium Center or redeem a code!",
+                                    primaryActionLabel = "Open Premium Center",
+                                    isGoldAccent = true
+                                )
+                                lockedFeatureOnUnlock = onNavigateToPremiumCenter
+                            } else {
+                                onNavigateToDownloads()
+                            }
+                        }
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.History,
@@ -848,6 +911,12 @@ fun ProfileScreen(
             onDismissRequest = { showAccountDialog = false }
         )
     }
+
+    com.example.ui.components.FeatureLockDialog(
+        lockInfo = lockedFeatureInfo,
+        onDismiss = { lockedFeatureInfo = null },
+        onPrimaryAction = { lockedFeatureOnUnlock?.invoke() }
+    )
 }
 
 @Composable

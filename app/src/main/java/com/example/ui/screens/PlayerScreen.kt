@@ -293,6 +293,10 @@ fun PlayerScreen(
     var showAccountAuthDialog by remember { mutableStateOf(false) }
     var showDownloadManagementSheet by remember { mutableStateOf(false) }
     var downloadSheetInitialTab by remember { mutableIntStateOf(0) }
+    val canUsePremiumFeatures = entitlement.canUsePremiumBenefits()
+    val isGuestViewer = authManager.currentUser == null
+    var lockedFeatureInfo by remember { mutableStateOf<com.example.ui.components.FeatureLockInfo?>(null) }
+    var lockedFeatureOnUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     // Episode Grid vs List mode (MovieBox defaults to 5-col square Grid)
     var isEpisodeGridView by remember { mutableStateOf(true) }
@@ -961,7 +965,27 @@ fun PlayerScreen(
                     onSwitchSource = { viewModel.switchSource(it); activeDrawerTab = PlayerDrawerTab.NONE },
                     onSelectAudioTrack = { viewModel.selectAudioTrack(it); activeDrawerTab = PlayerDrawerTab.NONE },
                     onSelectSubTrack = { viewModel.playerManager.selectTrack(it); activeDrawerTab = PlayerDrawerTab.NONE },
-                    onSelectQualityTrack = { viewModel.playerManager.selectTrack(it); activeDrawerTab = PlayerDrawerTab.NONE },
+                    onSelectQualityTrack = { q ->
+                        val isHdLocked = !canUsePremiumFeatures && (q.label.contains("720") || q.label.contains("1080") || q.label.contains("1440") || q.label.contains("4K"))
+                        if (isHdLocked) {
+                            activeDrawerTab = PlayerDrawerTab.NONE
+                            lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                title = "HD Quality Locked (${q.label})",
+                                requirementBadge = "Requires: Premium / NP-VIP",
+                                message = if (isGuestViewer) {
+                                    "720p & 1080p HD streaming is exclusive to Premium & NP-VIP members. Sign in and upgrade to unlock Full HD!"
+                                } else {
+                                    "720p & 1080p HD streaming is exclusive to Premium & NP-VIP members. Upgrade in Profile → Premium Center!"
+                                },
+                                primaryActionLabel = if (isGuestViewer) "Sign In / Register" else "OK",
+                                isGoldAccent = true
+                            )
+                            lockedFeatureOnUnlock = if (isGuestViewer) ({ showAccountAuthDialog = true }) else null
+                        } else {
+                            viewModel.playerManager.selectTrack(q)
+                            activeDrawerTab = PlayerDrawerTab.NONE
+                        }
+                    },
                     onSetSpeed = { viewModel.playerManager.setSpeed(it); activeDrawerTab = PlayerDrawerTab.NONE },
                     onSetSubtitleFontScale = { viewModel.playerManager.setSubtitleFontScale(it) },
                     onSelectSeason = { viewModel.selectSeason(it) },
@@ -1086,8 +1110,23 @@ fun PlayerScreen(
                                     .weight(1f)
                                     .testTag("compact_download_button"),
                                 onClick = {
-                                    downloadSheetInitialTab = 0
-                                    showDownloadManagementSheet = true
+                                    if (!canUsePremiumFeatures) {
+                                        lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                            title = "Downloads Locked",
+                                            requirementBadge = "Requires: Premium / NP-VIP",
+                                            message = if (isGuestViewer) {
+                                                "Guest accounts cannot download offline. Sign in and upgrade to Premium or NP-VIP to unlock downloads!"
+                                            } else {
+                                                "Offline downloads (720p/1080p) are exclusive to Premium & NP-VIP members. Upgrade in Profile → Premium Center or redeem a code!"
+                                            },
+                                            primaryActionLabel = if (isGuestViewer) "Sign In / Register" else "OK",
+                                            isGoldAccent = true
+                                        )
+                                        lockedFeatureOnUnlock = if (isGuestViewer) ({ showAccountAuthDialog = true }) else null
+                                    } else {
+                                        downloadSheetInitialTab = 0
+                                        showDownloadManagementSheet = true
+                                    }
                                 }
                             )
 
@@ -1363,7 +1402,27 @@ fun PlayerScreen(
             onSwitchSource = { viewModel.switchSource(it); showPortraitTrackSheet = false },
             onSelectAudioTrack = { viewModel.selectAudioTrack(it); showPortraitTrackSheet = false },
             onSelectSubTrack = { viewModel.playerManager.selectTrack(it); showPortraitTrackSheet = false },
-            onSelectQualityTrack = { viewModel.playerManager.selectTrack(it); showPortraitTrackSheet = false },
+            onSelectQualityTrack = { q ->
+                val isHdLocked = !canUsePremiumFeatures && (q.label.contains("720") || q.label.contains("1080") || q.label.contains("1440") || q.label.contains("4K"))
+                if (isHdLocked) {
+                    showPortraitTrackSheet = false
+                    lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                        title = "HD Quality Locked (${q.label})",
+                        requirementBadge = "Requires: Premium / NP-VIP",
+                        message = if (isGuestViewer) {
+                            "720p & 1080p HD streaming is exclusive to Premium & NP-VIP members. Sign in and upgrade to unlock Full HD!"
+                        } else {
+                            "720p & 1080p HD streaming is exclusive to Premium & NP-VIP members. Upgrade in Profile → Premium Center!"
+                        },
+                        primaryActionLabel = if (isGuestViewer) "Sign In / Register" else "OK",
+                        isGoldAccent = true
+                    )
+                    lockedFeatureOnUnlock = if (isGuestViewer) ({ showAccountAuthDialog = true }) else null
+                } else {
+                    viewModel.playerManager.selectTrack(q)
+                    showPortraitTrackSheet = false
+                }
+            },
             onSetSpeed = { viewModel.playerManager.setSpeed(it); showPortraitTrackSheet = false },
             onSetSubtitleFontScale = { viewModel.playerManager.setSubtitleFontScale(it) },
             onSelectSleepTimer = { opt ->
@@ -1468,6 +1527,12 @@ fun PlayerScreen(
             onDismissRequest = { showAccountAuthDialog = false }
         )
     }
+
+    com.example.ui.components.FeatureLockDialog(
+        lockInfo = lockedFeatureInfo,
+        onDismiss = { lockedFeatureInfo = null },
+        onPrimaryAction = { lockedFeatureOnUnlock?.invoke() }
+    )
 }
 
 @Composable

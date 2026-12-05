@@ -134,6 +134,10 @@ fun DetailScreen(
     var isSynopsisExpanded by remember { mutableStateOf(false) }
     val authManager = remember { com.example.data.firebase.AuthManager.getInstance(context) }
     var showAccountAuthDialog by remember { mutableStateOf(false) }
+    val entitlement by com.example.data.membership.MembershipRepository.getInstance(context).entitlement.collectAsStateWithLifecycle()
+    val canUsePremiumDownloads = entitlement.canUsePremiumBenefits()
+    var lockedFeatureInfo by remember { mutableStateOf<com.example.ui.components.FeatureLockInfo?>(null) }
+    var lockedFeatureOnUnlock by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     Box(
         modifier = Modifier
@@ -659,16 +663,36 @@ fun DetailScreen(
                                                     mediaType = "MOVIE"
                                                 )
                                             )
-                                            showAccountAuthDialog = true
+                                            lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                                title = "Downloads Locked",
+                                                requirementBadge = "Requires: Premium / NP-VIP",
+                                                message = "Guest accounts cannot download offline. Sign in and upgrade to Premium or NP-VIP to download movies!",
+                                                primaryActionLabel = "Sign In / Register",
+                                                isGoldAccent = true
+                                            )
+                                            lockedFeatureOnUnlock = { showAccountAuthDialog = true }
                                         }
                                         is com.example.data.firebase.DownloadEligibility.Suspended -> {
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Downloads disabled: ${eligibility.reason}",
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
+                                            lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                                title = "Downloads Restricted",
+                                                requirementBadge = "Account Restricted",
+                                                message = "Downloads disabled: ${eligibility.reason}",
+                                                primaryActionLabel = "OK",
+                                                isGoldAccent = false
+                                            )
+                                            lockedFeatureOnUnlock = null
                                         }
                                         is com.example.data.firebase.DownloadEligibility.Eligible -> {
+                                            if (!canUsePremiumDownloads) {
+                                                lockedFeatureInfo = com.example.ui.components.FeatureLockInfo(
+                                                    title = "Downloads Locked",
+                                                    requirementBadge = "Requires: Premium / NP-VIP",
+                                                    message = "Offline movie downloads are exclusive to Premium & NP-VIP members. Upgrade in Profile → Premium Center or redeem a code!",
+                                                    primaryActionLabel = "OK",
+                                                    isGoldAccent = true
+                                                )
+                                                lockedFeatureOnUnlock = null
+                                            } else {
                                             downloadManager.startOrResumeDownload(
                                                 animeId = item.id,
                                                 episodeId = movieEpId,
@@ -679,6 +703,7 @@ fun DetailScreen(
                                                 posterUrl = item.posterUrl,
                                                 mediaType = "MOVIE"
                                             )
+                                            }
                                         }
                                     }
                                 }
@@ -1051,6 +1076,12 @@ fun DetailScreen(
         if (showAccountAuthDialog) {
             AccountDialog(onDismissRequest = { showAccountAuthDialog = false })
         }
+
+        com.example.ui.components.FeatureLockDialog(
+            lockInfo = lockedFeatureInfo,
+            onDismiss = { lockedFeatureInfo = null },
+            onPrimaryAction = { lockedFeatureOnUnlock?.invoke() }
+        )
     }
 }
 

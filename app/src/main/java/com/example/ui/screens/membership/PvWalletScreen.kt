@@ -311,29 +311,47 @@ fun PvWalletScreen(
                         )
                     }
 
+                    var showGuestDailyLockDialog by remember { mutableStateOf(false) }
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { viewModel.claimDailyReward() },
-                        enabled = isLoggedInUser && dailyState.enabled && dailyState.canClaimToday && dailyState.isBackendConfigured,
+                        onClick = {
+                            if (!isLoggedInUser) {
+                                showGuestDailyLockDialog = true
+                            } else {
+                                viewModel.claimDailyReward()
+                            }
+                        },
+                        enabled = !isLoggedInUser || (dailyState.enabled && dailyState.canClaimToday && dailyState.isBackendConfigured),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isGolden) AccentGold else palette.brand
+                            containerColor = if (!isLoggedInUser) Color(0xFF2B2F36) else if (isGolden) AccentGold else palette.brand
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = when {
-                                !isLoggedInUser -> "Sign In Required to Claim"
+                                !isLoggedInUser -> "Locked • Sign In to Claim"
                                 !dailyState.isBackendConfigured -> "Daily Claim Backend Pending"
                                 !dailyState.enabled -> "Daily Claim Disabled"
                                 !dailyState.canClaimToday -> "Already Claimed Today"
                                 else -> "Claim Today's Reward"
                             },
-                            color = if (isGolden) Color(0xFF1A1200) else Color.White,
+                            color = if (!isLoggedInUser) AccentGold else if (isGolden) Color(0xFF1A1200) else Color.White,
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp
                         )
                     }
+                    com.example.ui.components.FeatureLockDialog(
+                        lockInfo = if (showGuestDailyLockDialog) com.example.ui.components.FeatureLockInfo(
+                            title = "Daily Claim Locked",
+                            requirementBadge = "Requires: Registered Account",
+                            message = "Guest accounts cannot claim Daily Bonus coins. Sign in or create a free account from the Profile tab to unlock Daily Claim!",
+                            primaryActionLabel = "Go to Profile",
+                            isGoldAccent = false
+                        ) else null,
+                        onDismiss = { showGuestDailyLockDialog = false },
+                        onPrimaryAction = onBack
+                    )
                 }
             }
 
