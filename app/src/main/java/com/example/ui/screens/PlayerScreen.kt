@@ -1309,6 +1309,10 @@ fun PlayerScreen(
                         }
                     }
 
+                    item(key = "player_optional_banner") {
+                        com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.VIDEO_PLAYER)
+                    }
+
                     // 4. MovieBox Underline Tab Bar ("For You" | "Details" | "Comments")
                     item(key = "bottom_tabs_bar") {
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1369,16 +1373,17 @@ fun PlayerScreen(
                             )
                         }
                     } else {
-                        item(key = "comments_tab_content") {
-                            val rawMediaKey = info?.id ?: currentEpisode?.id ?: "unknown"
-                            val mediaKey = com.example.data.comments.CommentsRepository.canonicalMediaKey(rawMediaKey)
-                            val mediaTitle = info?.preferredTitle ?: "Prophecy Verse"
-                            MovieBoxCommentsSection(
-                                mediaKey = mediaKey,
-                                mediaTitle = mediaTitle,
-                                entitlement = entitlement
-                            )
-                        }
+                    item(key = "comments_tab_content") {
+                        com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.COMMENTS)
+                        val rawMediaKey = info?.id ?: currentEpisode?.id ?: "unknown"
+                        val mediaKey = com.example.data.comments.CommentsRepository.canonicalMediaKey(rawMediaKey)
+                        val mediaTitle = info?.preferredTitle ?: "Prophecy Verse"
+                        MovieBoxCommentsSection(
+                            mediaKey = mediaKey,
+                            mediaTitle = mediaTitle,
+                            entitlement = entitlement
+                        )
+                    }
                     }
                 }
             }

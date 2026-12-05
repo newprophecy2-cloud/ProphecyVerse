@@ -1,0 +1,131 @@
+package com.example.ads
+
+enum class AdFormat {
+    BANNER,
+    NATIVE,
+    INTERSTITIAL,
+    REWARDED,
+    REWARDED_INTERSTITIAL,
+    APP_OPEN;
+
+    companion object {
+        fun fromString(raw: String?): AdFormat = when (raw?.trim()?.uppercase()) {
+            "BANNER" -> BANNER
+            "NATIVE" -> NATIVE
+            "INTERSTITIAL" -> INTERSTITIAL
+            "REWARDED" -> REWARDED
+            "REWARDED_INTERSTITIAL" -> REWARDED_INTERSTITIAL
+            "APP_OPEN" -> APP_OPEN
+            else -> BANNER
+        }
+    }
+}
+
+enum class AdAccountTier {
+    GUEST,
+    NORMAL,
+    PREMIUM,
+    NP_VIP;
+
+    companion object {
+        fun fromString(raw: String?): AdAccountTier = when (raw?.trim()?.uppercase()) {
+            "GUEST" -> GUEST
+            "NORMAL", "FREE", "REAL" -> NORMAL
+            "PREMIUM" -> PREMIUM
+            "NP_VIP", "NPVIP", "VIP" -> NP_VIP
+            else -> GUEST
+        }
+    }
+}
+
+enum class AdEventType {
+    REQUEST,
+    LOADED,
+    IMPRESSION,
+    CLICK,
+    FAILED,
+    REWARD_EARNED
+}
+
+data class AdGlobalConfig(
+    val appId: String = "ca-app-pub-3940256099942544~3347511713",
+    val globalEnabled: Boolean = true,
+    val emergencyKillSwitch: Boolean = false,
+    val environment: String = "TEST",
+    val configVersion: Int = 1,
+    val consentRequired: Boolean = true,
+    val preloadEnabled: Boolean = true,
+    val requestTimeoutMs: Long = 8000L,
+    val retryMaxAttempts: Int = 2,
+    val interstitialMinIntervalSec: Int = 90,
+    val appOpenMinIntervalSec: Int = 120,
+    val appOpenDailyCap: Int = 4,
+)
+
+data class AdPlacementConfig(
+    val placementId: String,
+    val screenName: String,
+    val enabled: Boolean,
+    val adFormat: AdFormat,
+    val supportedFormats: List<AdFormat>,
+    val resolvedAdUnitId: String,
+    val position: String = "INLINE",
+    val frequencyCap: Int = 20,
+    val cooldownSec: Int = 0,
+    val minItemsBetweenAds: Int = 0,
+    val priority: Int = 50,
+)
+
+data class AdUserRule(
+    val accountTier: AdAccountTier,
+    val adsEnabled: Boolean = true,
+    val allowBanner: Boolean = true,
+    val allowNative: Boolean = true,
+    val allowInterstitial: Boolean = true,
+    val allowAppOpen: Boolean = true,
+    val allowRewarded: Boolean = true,
+    val allowRewardedInterstitial: Boolean = true,
+    val frequencyMultiplier: Double = 1.0,
+    val dailyAdCap: Int = 40,
+) {
+    fun allowsFormat(format: AdFormat): Boolean {
+        if (format == AdFormat.REWARDED) return allowRewarded
+        if (!adsEnabled) return false
+        return when (format) {
+            AdFormat.BANNER -> allowBanner
+            AdFormat.NATIVE -> allowNative
+            AdFormat.INTERSTITIAL -> allowInterstitial
+            AdFormat.APP_OPEN -> allowAppOpen
+            AdFormat.REWARDED -> allowRewarded
+            AdFormat.REWARDED_INTERSTITIAL -> allowRewardedInterstitial
+        }
+    }
+}
+
+data class AdRewardConfig(
+    val enabled: Boolean = true,
+    val rewardPoints: Int = 50,
+    val dailyLimit: Int = 5,
+    val cooldownSeconds: Int = 60,
+    val perUserLimit: Int = 500,
+    val premiumBonusPercent: Int = 25,
+)
+
+data class RemoteAdConfigSnapshot(
+    val version: Int = 1,
+    val effectiveTier: AdAccountTier = AdAccountTier.GUEST,
+    val config: AdGlobalConfig = AdGlobalConfig(),
+    val rewardConfig: AdRewardConfig = AdRewardConfig(),
+    val placements: Map<String, AdPlacementConfig> = emptyMap(),
+    val userRules: Map<AdAccountTier, AdUserRule> = emptyMap(),
+    val fetchedAtMs: Long = 0L,
+)
+
+data class ResolvedAdRequest(
+    val placementId: String,
+    val format: AdFormat,
+    val adUnitId: String,
+    val position: String,
+    val frequencyCap: Int,
+    val cooldownSec: Int,
+)

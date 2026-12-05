@@ -457,6 +457,10 @@ fun ProfileScreen(
             }
         }
 
+        item(key = "profile_ad_slot") {
+            com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.PROFILE)
+        }
+
         // Horizontal Watch History Rail
         if (history.isNotEmpty()) {
             item {

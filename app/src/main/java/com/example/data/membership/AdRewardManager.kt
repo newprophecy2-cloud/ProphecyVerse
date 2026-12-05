@@ -1,15 +1,15 @@
 package com.example.data.membership
 
 import android.content.Context
+import com.example.ads.AdPlacementRegistry
+import com.example.ads.GlobalAdManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 sealed interface AdLifecycleState {
@@ -61,51 +61,63 @@ class AdRewardManager private constructor(private val context: Context) {
 
         scope.launch {
             _state.value = AdLifecycleState.Loading
+            val globalAdManager = GlobalAdManager.getInstance(context)
+            globalAdManager.configRepository.refresh(force = false)
+            val resolved = globalAdManager.resolveForPlacement(AdPlacementRegistry.ADS_EARN)
+            if (resolved == null) {
+                _state.value = AdLifecycleState.Failed("Rewarded ads are currently disabled or capped for your account.")
+                return@launch
+            }
+
             val sessionId = "ad_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val uid = context.getSharedPreferences("pv_cf_auth_prefs", Context.MODE_PRIVATE)
+                .getString("uid", null)?.takeIf { it.isNotBlank() }
 
-            val loaded = withTimeoutOrNull(15_000L) {
-                // Non-blocking ad load & preflight check (can attach native RewardedAd SDK callback here)
-                delay(700L)
-                true
-            } ?: false
+            globalAdManager.adMobManager.loadAndShowRewarded(
+                placementId = resolved.placementId,
+                adUnitId = resolved.adUnitId,
+                userId = uid,
+                adSessionId = sessionId,
+                timeoutMs = globalAdManager.snapshot.value.config.requestTimeoutMs.coerceAtLeast(10_000L),
+                onShowing = {
+                    _state.value = AdLifecycleState.Showing(0)
+                },
+                onRewardEarned = { rewardAmount ->
+                    if (!creditedSessions.add(sessionId)) {
+                        _state.value = AdLifecycleState.Failed("Duplicate ad session blocked.")
+                        return@loadAndShowRewarded
+                    }
+                    scope.launch {
+                        _state.value = AdLifecycleState.Verifying
+                        val verifyJson = runCatching {
+                            globalAdManager.configRepository.verifyRewardCompletion(
+                                adSessionId = sessionId,
+                                placementId = resolved.placementId,
+                                adUnitId = resolved.adUnitId,
+                                rewardAmount = rewardAmount,
+                            )
+                        }.getOrNull()
 
-            if (!loaded) {
-                _state.value = AdLifecycleState.Failed("Ad timed out while loading. Try again.")
-                return@launch
-            }
-
-            // Simulate verified full-watch completion (non-dismissable countdown; cancelled if user leaves)
-            for (sec in 5 downTo 1) {
-                if (_state.value !is AdLifecycleState.Loading && _state.value !is AdLifecycleState.Showing) {
-                    _state.value = AdLifecycleState.Failed("Ad was closed before completion.")
-                    return@launch
-                }
-                _state.value = AdLifecycleState.Showing(sec)
-                delay(1000L)
-            }
-
-            if (!creditedSessions.add(sessionId)) {
-                _state.value = AdLifecycleState.Failed("Duplicate ad session blocked.")
-                return@launch
-            }
-
-            _state.value = AdLifecycleState.Verifying
-            when (val res = membershipRepo.verifyAdReward(sessionId, "verified_$sessionId")) {
-                is MembershipOpResult.Success -> {
-                    _state.value = AdLifecycleState.Success(
-                        message = res.data.message,
-                        pointsAwarded = res.data.pointsAwarded
-                    )
-                }
-                is MembershipOpResult.Error -> {
-                    creditedSessions.remove(sessionId)
-                    _state.value = AdLifecycleState.Failed(res.message)
-                }
-                else -> {
-                    creditedSessions.remove(sessionId)
-                    _state.value = AdLifecycleState.Failed("Unable to verify ad reward.")
-                }
-            }
+                        if (verifyJson != null && verifyJson.optBoolean("ok", false)) {
+                            val pts = verifyJson.optLong("pointsAwarded", 0L)
+                            val msg = verifyJson.optString("message", "Earned +$pts PV Coins!")
+                            runCatching { membershipRepo.refreshAll(forceConfigRefresh = false) }
+                            _state.value = AdLifecycleState.Success(message = msg, pointsAwarded = pts)
+                        } else {
+                            creditedSessions.remove(sessionId)
+                            val errMsg = verifyJson?.optString("error")
+                                ?: "Failed to verify ad reward with server."
+                            _state.value = AdLifecycleState.Failed(errMsg)
+                        }
+                    }
+                },
+                onDismissWithoutReward = {
+                    _state.value = AdLifecycleState.Failed("Ad was closed before earning the reward.")
+                },
+                onFailed = { errMsg ->
+                    _state.value = AdLifecycleState.Failed(errMsg)
+                },
+            )
         }
     }
 

@@ -108,6 +108,10 @@ fun NpVipGalleryScreen(
                 )
             }
 
+            item(key = "gallery_ad_slot") {
+                com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.GALLERY)
+            }
+
             if (!hasAccess) {
                 item {
                     MembershipCard(borderColor = GoldenBorder) {

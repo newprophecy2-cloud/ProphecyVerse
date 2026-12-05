@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity() {
         )
         com.example.data.remote.NetworkModule.initializeHttpCache(applicationContext)
         com.example.data.d1.D1CachePolicy.init(applicationContext)
+        com.example.ads.GlobalAdManager.getInstance(applicationContext).initialize(this)
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(applicationContext) }
         }
@@ -279,9 +280,11 @@ class MainActivity : ComponentActivity() {
         }
         com.example.data.firebase.InstallationManager.getInstance(applicationContext).recordHeartbeat()
         com.example.data.firebase.VersionControlManager.getInstance(applicationContext).checkForUpdates()
+        com.example.ads.GlobalAdManager.getInstance(applicationContext).onActivityResumed(this, isPlayerActive)
     }
 
     override fun onDestroy() {
+        com.example.ads.GlobalAdManager.getInstance(applicationContext).onActivityDestroyed(this)
         runCatching { unregisterReceiver(pipActionReceiver) }
         super.onDestroy()
     }

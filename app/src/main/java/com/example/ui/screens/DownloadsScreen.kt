@@ -269,6 +269,9 @@ fun DownloadsScreen(
                             onCancel = { viewModel.cancelDownload(item.id) }
                         )
                     }
+                    item(key = "downloads_ad_slot") {
+                        com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.DOWNLOADS)
+                    }
                 }
             }
         }

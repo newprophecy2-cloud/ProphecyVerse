@@ -480,6 +480,18 @@ fun DetailScreen(
                     }
                 }
 
+                item(key = "details_ad_slot") {
+                    val detailPlacement = when {
+                        isMovie -> com.example.ads.AdPlacementRegistry.MOVIE_DETAILS
+                        item.format?.contains("ANIME", ignoreCase = true) == true ||
+                            item.genres.contains("Anime", ignoreCase = true) ||
+                            item.genres.contains("Animation", ignoreCase = true) ->
+                            com.example.ads.AdPlacementRegistry.ANIME_DETAILS
+                        else -> com.example.ads.AdPlacementRegistry.SERIES_DETAILS
+                    }
+                    com.example.ads.AdPlacementSlot(detailPlacement)
+                }
+
                 // Playback & Episodes / Movie Section
                 run {
                     // Dedicated Continue Watching Card when lastPlayed is available
@@ -710,6 +722,9 @@ fun DetailScreen(
                             )
                         }
                     } else {
+                        item(key = "episode_list_ad_slot") {
+                            com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.EPISODE_LIST)
+                        }
                         // Episodes List (Series only)
                         if (episodes.isEmpty()) {
                             item {

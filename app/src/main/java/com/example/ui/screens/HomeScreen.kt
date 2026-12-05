@@ -508,6 +508,10 @@ fun HomeScreen(
                             }
                         }
 
+                        item(key = "ad_slot_discovery") {
+                            com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.DISCOVERY)
+                        }
+
                         // Movies Rail
                         if (selectedCategory == "ALL" || selectedCategory == "MOVIES") {
                             item {
@@ -529,6 +533,10 @@ fun HomeScreen(
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
                             }
+                        }
+
+                        item(key = "ad_slot_home") {
+                            com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.HOME)
                         }
 
                         // Series Rail

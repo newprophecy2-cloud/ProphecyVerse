@@ -100,6 +100,10 @@ fun PremiumCenterScreen(
                 )
             }
 
+            item(key = "premium_ad_slot") {
+                com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.PREMIUM)
+            }
+
             // Current Membership Overview
             item {
                 MembershipCard(

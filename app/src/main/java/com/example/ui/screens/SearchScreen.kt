@@ -450,6 +450,8 @@ fun SearchScreen(
                 }
             }
 
+            com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.SEARCH)
+
             if (error != null) {
                 Surface(
                     color = SurfaceDark,
