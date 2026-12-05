@@ -710,12 +710,17 @@ class VersionControlManager private constructor(private val context: Context) {
                 } else {
                     @Suppress("DEPRECATION") archiveInfo.versionCode.toLong()
                 }
-                if (archiveInfo.packageName != expectedConfig.packageName ||
-                    archiveVersionCode != expectedConfig.latestVersionCode.toLong()
-                ) {
+                if (archiveInfo.packageName != expectedConfig.packageName) {
                     targetFile.delete()
                     _apkDownloadState.value = ApkDownloadState.Error(
                         "Package mismatch: expected ${expectedConfig.packageName}, found ${archiveInfo.packageName}."
+                    )
+                    return@launch
+                }
+                if (archiveVersionCode < currentVersionCode.toLong()) {
+                    targetFile.delete()
+                    _apkDownloadState.value = ApkDownloadState.Error(
+                        "Downloaded APK version ($archiveVersionCode) is older than installed ($currentVersionCode)."
                     )
                     return@launch
                 }
