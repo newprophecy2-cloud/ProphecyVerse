@@ -107,6 +107,9 @@ private fun parseDownloadPriority(value: Any?, defaultValue: Int = 10): Int = wh
 
 private fun parseValidHttpsUri(rawUrl: String): java.net.URI? {
     val clean = rawUrl.trim()
+        .replace(Regex("\\s*\\(opens in a new tab\\)\\s*$", RegexOption.IGNORE_CASE), "")
+        .trim()
+        .replace(" ", "%20")
     if (clean.isEmpty()) return null
     val uri = runCatching { java.net.URI(clean) }.getOrNull() ?: return null
     if (!uri.scheme.equals("https", ignoreCase = true)) return null

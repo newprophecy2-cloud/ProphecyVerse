@@ -711,23 +711,24 @@ fun MainAppNav(
             }
         }
 
+        val optionalUpdate = versionState as? com.example.data.firebase.VersionCheckState.OptionalUpdate
+        val showOptionalUpdate = shouldShowOptionalUpdatePrompt(
+            optionalUpdate = optionalUpdate,
+            dismissedOptionalVersionCode = dismissedOptionalVersionCode,
+            dismissedOptionalAtMs = dismissedOptionalAtMs,
+            isInPipMode = isInPipMode,
+            isPlayerRoute = isPlayerOrDetail
+        )
+
         BilingualNoticeDialog(
             noticeContent = noticeContent,
-            isVisible = isNoticeVisible && !isInPipMode && !isPlayerOrDetail,
+            isVisible = isNoticeVisible && !isInPipMode && !isPlayerOrDetail && !showOptionalUpdate,
             onDismiss = { noticeManager.dismissNotice() },
             onRetry = { noticeManager.retryNotices() },
             onAction = { url -> noticeManager.openNoticeAction(url, context) }
         )
 
-        val optionalUpdate = versionState as? com.example.data.firebase.VersionCheckState.OptionalUpdate
-        if (shouldShowOptionalUpdatePrompt(
-                optionalUpdate = optionalUpdate,
-                dismissedOptionalVersionCode = dismissedOptionalVersionCode,
-                dismissedOptionalAtMs = dismissedOptionalAtMs,
-                isInPipMode = isInPipMode,
-                isPlayerRoute = isPlayerOrDetail
-            )
-        ) {
+        if (showOptionalUpdate) {
             val nonNullOptional = optionalUpdate!!
             com.example.ui.screens.ForceUpdateScreen(
                 versionState = nonNullOptional,
