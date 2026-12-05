@@ -724,7 +724,7 @@ class AnimeRepository(
 
     private suspend fun fetchV3CatalogHomeSnapshot(reqStarted: Long): V3CatalogHomeSnapshot? {
         val resp = runCatching {
-            withTimeout(15_000L) {
+            withTimeout(28_000L) {
                 v3Gateway.getCatalogHome()
             }
         }.getOrNull() ?: return null

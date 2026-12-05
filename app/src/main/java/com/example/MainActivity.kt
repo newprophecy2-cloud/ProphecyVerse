@@ -183,6 +183,9 @@ class MainActivity : ComponentActivity() {
         )
         com.example.data.remote.NetworkModule.initializeHttpCache(applicationContext)
         com.example.data.d1.D1CachePolicy.init(applicationContext)
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(applicationContext) }
+        }
         pendingNotificationRoute = notificationRouteFrom(intent)
 
         val pipFilter = android.content.IntentFilter().apply {

@@ -434,6 +434,9 @@ object NetworkModule {
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val ctx = appContext
+                if (ctx == null) {
+                    android.util.Log.w("PV_ATTEST", "movieBoxOkHttpClient appContext is null for ${orig.url.encodedPath}")
+                }
                 val token = if (ctx != null) {
                     kotlinx.coroutines.runBlocking {
                         com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx)

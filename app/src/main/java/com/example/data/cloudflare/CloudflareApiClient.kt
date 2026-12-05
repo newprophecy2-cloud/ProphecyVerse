@@ -139,6 +139,7 @@ object CloudflareApiClient {
                     .apply()
                 return@withLock accessToken
             }
+            android.util.Log.w("PV_ATTEST", "ensureAttestedSession failed uid=$uid ok=${attRes.optBoolean("ok")} code=${attRes.optString("code")} err=${attRes.optString("error")} http=${attRes.optInt("_httpCode")}")
             null
         }
     }
