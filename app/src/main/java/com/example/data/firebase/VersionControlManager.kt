@@ -149,7 +149,7 @@ internal fun parseVersionControlConfig(
         return VersionConfigParseResult.Invalid("document", "Version configuration document is empty or missing")
     }
 
-    val rawEnabled = rawData["enabled"]
+    val rawEnabled = rawData["popup_enabled"] ?: rawData["popupEnabled"] ?: rawData["enabled"]
     val enabled = if (rawEnabled != null) {
         parseFlexibleBoolean(rawEnabled)
             ?: return VersionConfigParseResult.Invalid("enabled", "Malformed enabled flag")
@@ -322,6 +322,33 @@ internal fun parseVersionControlConfig(
                 )
             )
         }
+    }
+
+    val telegramUrl = (rawData["telegram_url"] ?: rawData["telegramUrl"])?.toString()?.trim().orEmpty()
+    if (parseValidHttpsUri(telegramUrl) != null && downloadsList.none { it.url == telegramUrl }) {
+        downloadsList.add(
+            DownloadSource(
+                id = "telegram",
+                enabled = true,
+                label = "Go to Telegram",
+                url = telegramUrl,
+                priority = 50,
+                isDirectApk = false
+            )
+        )
+    }
+    val websiteUrl = (rawData["website_url"] ?: rawData["websiteUrl"])?.toString()?.trim().orEmpty()
+    if (parseValidHttpsUri(websiteUrl) != null && downloadsList.none { it.url == websiteUrl }) {
+        downloadsList.add(
+            DownloadSource(
+                id = "website",
+                enabled = true,
+                label = "Go to Website",
+                url = websiteUrl,
+                priority = 60,
+                isDirectApk = false
+            )
+        )
     }
 
     val dedupedDownloads = downloadsList

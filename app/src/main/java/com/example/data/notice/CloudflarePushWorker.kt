@@ -1,16 +1,20 @@
 package com.example.data.notice
 
 import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
+import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -26,6 +30,26 @@ class CloudflarePushWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
+
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val channelId = "pv_push_sync"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm?.getNotificationChannel(channelId) == null) {
+                nm?.createNotificationChannel(
+                    NotificationChannel(channelId, "Background Sync", NotificationManager.IMPORTANCE_MIN)
+                )
+            }
+        }
+        val notification = NotificationCompat.Builder(applicationContext, channelId)
+            .setSmallIcon(com.example.R.mipmap.ic_launcher)
+            .setContentTitle("Prophecy Verse")
+            .setContentText("Checking updates")
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
+            .build()
+        return ForegroundInfo(44110, notification)
+    }
 
     override suspend fun doWork(): Result {
         return try {

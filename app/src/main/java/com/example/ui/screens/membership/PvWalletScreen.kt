@@ -375,7 +375,7 @@ fun PvWalletScreen(
                     when {
                         watchMilestones.loading && watchMilestones.rewards.isEmpty() -> {
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("Loading Watch to Earn packages...", color = TextMuted, fontSize = 12.sp)
+                            com.example.ui.components.SkeletonWatchPackages(count = 3)
                         }
                         watchMilestones.errorMessage != null && watchMilestones.rewards.isEmpty() -> {
                             Spacer(modifier = Modifier.height(8.dp))
@@ -396,11 +396,17 @@ fun PvWalletScreen(
                         else -> {
                             Spacer(modifier = Modifier.height(8.dp))
                             watchMilestones.rewards.forEach { milestone ->
-                                val reqSec = (milestone.requiredMinutes * 60L).coerceAtLeast(1L)
-                                val pctFloat = (activeSec.toFloat() / reqSec.toFloat()).coerceIn(0f, 1f)
-                                val pctInt = (pctFloat * 100f).toInt().coerceIn(0, 100)
-                                val cappedMin = activeMin.coerceAtMost(milestone.requiredMinutes.toLong())
-                                val remMin = (milestone.requiredMinutes - cappedMin).coerceAtLeast(0L)
+                                val cycleTarget = milestone.cycleTargetSeconds.coerceAtLeast(60L)
+                                val cycleWatched = if (milestone.claimed || milestone.unlocked) {
+                                    cycleTarget
+                                } else {
+                                    (activeSec - milestone.cycleStartSeconds).coerceIn(0L, cycleTarget)
+                                }
+                                val pctFloat = (cycleWatched.toFloat() / cycleTarget.toFloat()).coerceIn(0f, 1f)
+                                val pctInt = if (milestone.claimed || milestone.unlocked) 100 else (pctFloat * 100f).toInt().coerceIn(0, 99)
+                                val cycleTargetMin = (cycleTarget / 60L).coerceAtLeast(1L)
+                                val cappedMin = (cycleWatched / 60L).coerceAtMost(cycleTargetMin)
+                                val remMin = (cycleTargetMin - cappedMin).coerceAtLeast(0L)
                                 val statusLabel = when (milestone.status) {
                                     "CLAIMED" -> "Claimed"
                                     "EXPIRED" -> "Expired"
@@ -494,7 +500,7 @@ fun PvWalletScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "$cappedMin/${milestone.requiredMinutes} min ($pctInt%)",
+                                                text = "$cappedMin/$cycleTargetMin min ($pctInt%)",
                                                 color = TextSecondary,
                                                 fontSize = 10.sp
                                             )

@@ -63,51 +63,57 @@ class MovieBoxClient(
         body: String?
     ): Map<String, Any?> {
         if (hostPool.isEmpty()) throw MovieBoxScraperException.HostsExhausted()
-        val base = hostPool.first().trimEnd('/')
-        val url = "$base$pathAndQuery"
-        val maxAttempts = if (method.equals("GET", ignoreCase = true)) 2 else 1
+        val isGet = method.equals("GET", ignoreCase = true)
         var lastStatus: Int? = null
         var lastError: Exception? = null
 
-        for (attempt in 1..maxAttempts) {
-            if (attempt > 1) delay(300L)
+        for (rawBase in hostPool) {
+            val base = rawBase.trimEnd('/')
+            val url = "$base$pathAndQuery"
+            val maxAttempts = if (isGet) 2 else 1
 
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", userAgent)
-                .header("Accept", "application/json")
-                .header("Content-Type", "application/json")
+            for (attempt in 1..maxAttempts) {
+                if (attempt > 1) delay(250L)
 
-            if (method.equals("POST", ignoreCase = true)) {
-                val payloadBytes = (body ?: "{}").toByteArray(StandardCharsets.UTF_8)
-                reqBuilder.post(payloadBytes.toRequestBody(JSON_MEDIA_TYPE))
-            } else {
-                reqBuilder.get()
-            }
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", userAgent)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
 
-            try {
-                val respResult = executeCall(httpClient.newCall(reqBuilder.build()))
-                val status = respResult.code
-
-                if (status in RETRY_STATUS_CODES && attempt < maxAttempts) {
-                    lastStatus = status
-                    safeLogW("worker path=${pathAndQuery.substringBefore('?')} retryable_status=$status")
-                    continue
+                if (!isGet) {
+                    val payloadBytes = (body ?: "{}").toByteArray(StandardCharsets.UTF_8)
+                    reqBuilder.post(payloadBytes.toRequestBody(JSON_MEDIA_TYPE))
+                } else {
+                    reqBuilder.get()
                 }
 
-                if (status !in 200..299) {
-                    safeLogW("worker path=${pathAndQuery.substringBefore('?')} status=$status")
-                    throw MovieBoxScraperException.ApiStatus(status)
-                }
+                try {
+                    val respResult = executeCall(httpClient.newCall(reqBuilder.build()))
+                    val status = respResult.code
 
-                return parsePayload(respResult.bodyText)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (apiErr: MovieBoxScraperException.ApiStatus) {
-                throw apiErr
-            } catch (e: Exception) {
-                lastError = e
-                safeLogW("worker path=${pathAndQuery.substringBefore('?')} err=${e::class.simpleName}:${e.message}")
+                    if (status in RETRY_STATUS_CODES) {
+                        lastStatus = status
+                        safeLogW("worker host=$base path=${pathAndQuery.substringBefore('?')} retryable_status=$status")
+                        if (attempt < maxAttempts) continue
+                        break
+                    }
+
+                    if (status !in 200..299) {
+                        safeLogW("worker host=$base path=${pathAndQuery.substringBefore('?')} status=$status")
+                        throw MovieBoxScraperException.ApiStatus(status)
+                    }
+
+                    return parsePayload(respResult.bodyText)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (apiErr: MovieBoxScraperException.ApiStatus) {
+                    throw apiErr
+                } catch (e: Exception) {
+                    lastError = e
+                    safeLogW("worker host=$base path=${pathAndQuery.substringBefore('?')} err=${e::class.simpleName}:${e.message}")
+                    if (!isGet) break // fallback to next host immediately for POST on network failure
+                }
             }
         }
 

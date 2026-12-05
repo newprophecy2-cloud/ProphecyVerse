@@ -1213,9 +1213,14 @@ fun PlayerScreen(
                                 seasons = seasons.map { it.seasonNumber }.ifEmpty { listOf(selectedSeason) },
                                 selectedSeason = selectedSeason,
                                 dubTracks = dubTracks,
+                                audioTracks = audioTracks,
                                 isGridView = isEpisodeGridView,
                                 onSelectSeason = { viewModel.selectSeason(it) },
                                 onSelectDub = { dub -> onNavigateToDetail(dub.subjectId) },
+                                onOpenAudioDrawer = {
+                                    portraitTrackTab = 1
+                                    showPortraitTrackSheet = true
+                                },
                                 onToggleViewMode = { isEpisodeGridView = !isEpisodeGridView }
                             )
                         }
@@ -2082,9 +2087,11 @@ private fun EpisodeSectionHeaderBar(
     seasons: List<Int>,
     selectedSeason: Int,
     dubTracks: List<MovieBoxDubTrack>,
+    audioTracks: List<PlayerManager.TrackOption> = emptyList(),
     isGridView: Boolean,
     onSelectSeason: (Int) -> Unit,
     onSelectDub: (MovieBoxDubTrack) -> Unit,
+    onOpenAudioDrawer: () -> Unit = {},
     onToggleViewMode: () -> Unit
 ) {
     var showSeasonMenu by remember { mutableStateOf(false) }
@@ -2162,10 +2169,13 @@ private fun EpisodeSectionHeaderBar(
                 }
             }
 
-            if (dubTracks.isNotEmpty()) {
+            val hasSelectableAudio = dubTracks.isNotEmpty() || audioTracks.size > 1 || audioTracks.any { it.id != "auto_audio" }
+            if (hasSelectableAudio) {
                 Box {
                     Surface(
-                        onClick = { showDubMenu = true },
+                        onClick = {
+                            if (dubTracks.isNotEmpty()) showDubMenu = true else onOpenAudioDrawer()
+                        },
                         shape = RoundedCornerShape(6.dp),
                         color = com.example.ui.theme.LocalAppThemePalette.current.brandDarkBg,
                         border = BorderStroke(1.dp, com.example.ui.theme.LocalAppThemePalette.current.brand.copy(alpha = 0.45f))
@@ -2181,8 +2191,9 @@ private fun EpisodeSectionHeaderBar(
                                 tint = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
                                 modifier = Modifier.size(13.dp)
                             )
+                            val langCount = if (dubTracks.isNotEmpty()) dubTracks.size else audioTracks.count { it.id != "auto_audio" }.coerceAtLeast(1)
                             Text(
-                                text = "Language (${dubTracks.size})",
+                                text = "Language ($langCount)",
                                 color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold

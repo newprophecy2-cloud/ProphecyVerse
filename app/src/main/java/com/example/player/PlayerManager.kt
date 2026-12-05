@@ -652,6 +652,7 @@ class PlayerManager(
                         if (!player.isPlaying && player.playWhenReady) {
                             player.play()
                         }
+                        extractTracks(player.currentTracks, providerDiagnostic)
                     }
                     Player.STATE_ENDED -> {
                         _isBuffering.value = false

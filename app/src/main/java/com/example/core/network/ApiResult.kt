@@ -7,10 +7,12 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
 object BackendConfig {
     val HOST_POOL: List<String> = listOf(
+        "https://apiv1.prophecyverse.tech/v1/mb",
+        "https://prophecyverse.tech/v1/mb",
         "https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb"
     )
-    const val BASE_URL: String = "https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb/"
-    const val HOST: String = "prophecy-verse-cloud-api.newprophecy4.workers.dev"
+    const val BASE_URL: String = "https://apiv1.prophecyverse.tech/v1/mb/"
+    const val HOST: String = "apiv1.prophecyverse.tech"
     const val STREAM_REFERER: String = "https://sportslive.wine"
 }
 

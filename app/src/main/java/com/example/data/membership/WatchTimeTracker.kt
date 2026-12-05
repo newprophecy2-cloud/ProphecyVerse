@@ -30,12 +30,17 @@ data class WatchMilestoneItem(
     val status: String = "UPCOMING",
     val claimed: Boolean,
     val unlocked: Boolean,
-    val claimable: Boolean
+    val claimable: Boolean,
+    val cycleStartSeconds: Long = 0L,
+    val cycleTargetSeconds: Long = (requiredMinutes * 60L).coerceAtLeast(60L),
+    val cycleWatchedSeconds: Long = 0L,
+    val progressPct: Int = 0
 )
 
 data class WatchMilestoneState(
     val enabled: Boolean = true,
     val mode: String = "PROGRESSIVE",
+    val activePackageId: String? = null,
     val watchedSecondsToday: Long = 0L,
     val serverClockOffsetMs: Long = 0L,
     val rewards: List<WatchMilestoneItem> = emptyList(),
@@ -68,25 +73,41 @@ class WatchTimeTracker private constructor(private val context: Context) {
         return fmt.format(Date())
     }
 
+    private fun ownerKey(): String =
+        CloudflareApiClient.currentOwnerId(context).ifBlank { "guest" }
+
     private fun loadTodaySeconds(): Long {
         val today = currentDayKey()
-        val storedDay = prefs.getString("day_key", "")
-        return if (storedDay == today) prefs.getLong("watched_seconds", 0L) else 0L
+        val owner = ownerKey()
+        val storedDay = prefs.getString("day_key_$owner", "")
+        return if (storedDay == today) prefs.getLong("watched_seconds_$owner", 0L) else 0L
     }
 
     private fun loadUnsyncedSeconds(): Long {
         val today = currentDayKey()
-        val storedDay = prefs.getString("day_key", "")
-        return if (storedDay == today) prefs.getLong("unsynced_seconds", 0L) else 0L
+        val owner = ownerKey()
+        val storedDay = prefs.getString("day_key_$owner", "")
+        return if (storedDay == today) prefs.getLong("unsynced_seconds_$owner", 0L) else 0L
     }
 
     private fun persistSeconds(totalSec: Long, unsyncedSec: Long) {
+        val owner = ownerKey()
         prefs.edit()
-            .putString("day_key", currentDayKey())
-            .putLong("watched_seconds", totalSec)
-            .putLong("unsynced_seconds", unsyncedSec)
+            .putString("day_key_$owner", currentDayKey())
+            .putLong("watched_seconds_$owner", totalSec)
+            .putLong("unsynced_seconds_$owner", unsyncedSec)
             .apply()
         _state.value = _state.value.copy(watchedSecondsToday = totalSec)
+    }
+
+    /**
+     * Clears in-memory session state on logout or account switch so Account A's progress/claims
+     * never leak into Account B's UI. Server-side progress for Account A remains preserved.
+     */
+    @Synchronized
+    fun onAccountChanged() {
+        activeStartElapsedMs = null
+        _state.value = WatchMilestoneState(watchedSecondsToday = loadTodaySeconds())
     }
 
     /**
@@ -181,13 +202,16 @@ class WatchTimeTracker private constructor(private val context: Context) {
             val serverNowMs = res.optLong("serverNowMs", System.currentTimeMillis())
             val offsetMs = serverNowMs - System.currentTimeMillis()
             val arr = res.optJSONArray("rewards")
+            val mode = res.optString("mode", "PROGRESSIVE")
+            var prevCompletedEndSec = 0L
             val items = buildList {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
                         val reqMin = o.optInt("requiredMinutes", 10)
+                        val reqSec = (reqMin * 60L).coerceAtLeast(60L)
                         val claimed = o.optBoolean("claimed", false)
-                        val unlocked = o.optBoolean("unlocked", false) || mergedSeconds >= reqMin * 60L
+                        val unlocked = o.optBoolean("unlocked", false) || mergedSeconds >= reqSec
                         val deadline = if (o.has("claimDeadlineMs") && !o.isNull("claimDeadlineMs")) o.optLong("claimDeadlineMs") else null
                         val expired = o.optBoolean("expired", false) || (!claimed && deadline != null && serverNowMs > deadline)
                         val claimable = o.optBoolean("claimable", unlocked && !claimed && !expired)
@@ -197,6 +221,23 @@ class WatchTimeTracker private constructor(private val context: Context) {
                             claimable -> "READY_TO_CLAIM"
                             mergedSeconds > 0L -> "IN_PROGRESS"
                             else -> "UPCOMING"
+                        }
+                        val defaultStart = if (mode == "PROGRESSIVE") prevCompletedEndSec else 0L
+                        val cycleStart = if (o.has("cycleStartSeconds")) o.optLong("cycleStartSeconds", defaultStart) else defaultStart
+                        val defaultTarget = (reqSec - cycleStart).coerceAtLeast(60L)
+                        val cycleTarget = if (o.has("cycleTargetSeconds")) o.optLong("cycleTargetSeconds", defaultTarget).coerceAtLeast(60L) else defaultTarget
+                        val cycleWatched = if (claimed || unlocked) {
+                            cycleTarget
+                        } else {
+                            (mergedSeconds - cycleStart).coerceIn(0L, cycleTarget)
+                        }
+                        val progressPct = if (claimed || unlocked) {
+                            100
+                        } else {
+                            ((cycleWatched * 100L) / cycleTarget).toInt().coerceIn(0, 99)
+                        }
+                        if (claimed || unlocked) {
+                            prevCompletedEndSec = maxOf(prevCompletedEndSec, reqSec)
                         }
                         add(
                             WatchMilestoneItem(
@@ -213,7 +254,11 @@ class WatchTimeTracker private constructor(private val context: Context) {
                                 status = status,
                                 claimed = claimed,
                                 unlocked = unlocked,
-                                claimable = claimable
+                                claimable = claimable,
+                                cycleStartSeconds = cycleStart,
+                                cycleTargetSeconds = cycleTarget,
+                                cycleWatchedSeconds = cycleWatched,
+                                progressPct = progressPct
                             )
                         )
                     }
@@ -221,7 +266,8 @@ class WatchTimeTracker private constructor(private val context: Context) {
             }
             _state.value = _state.value.copy(
                 enabled = res.optBoolean("enabled", true),
-                mode = res.optString("mode", "PROGRESSIVE"),
+                mode = mode,
+                activePackageId = res.optString("activePackageId").takeIf { it.isNotBlank() },
                 watchedSecondsToday = mergedSeconds,
                 serverClockOffsetMs = offsetMs,
                 rewards = items,

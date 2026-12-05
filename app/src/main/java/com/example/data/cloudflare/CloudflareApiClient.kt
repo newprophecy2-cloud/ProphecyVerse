@@ -13,7 +13,11 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 object CloudflareApiClient {
-    const val BASE_URL = "https://prophecy-verse-cloud-api.newprophecy4.workers.dev"
+    const val BASE_URL = "https://apiv1.prophecyverse.tech"
+    private val FALLBACK_BASE_URLS = listOf(
+        "https://prophecyverse.tech",
+        "https://prophecy-verse-cloud-api.newprophecy4.workers.dev"
+    )
     private const val PREFS_NAME = "pv_cf_auth_prefs"
     private const val KEY_TOKEN = "jwt_token"
     private const val KEY_UID = "uid"
@@ -49,6 +53,7 @@ object CloudflareApiClient {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getBoolean(KEY_IS_GUEST, true)
 
     fun saveSession(context: Context, uid: String, email: String?, isGuest: Boolean, token: String) {
+        val prevUid = getUid(context)
         SecureTokenStore.saveToken(context, token)
         val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_UID, uid)
@@ -56,6 +61,9 @@ object CloudflareApiClient {
         if (!email.isNullOrBlank()) editor.putString(KEY_EMAIL, email) else editor.remove(KEY_EMAIL)
         if (isGuest) editor.putString(KEY_GUEST_UID, uid)
         editor.apply()
+        if (prevUid != uid) {
+            runCatching { com.example.data.membership.WatchTimeTracker.getInstance(context).onAccountChanged() }
+        }
     }
 
     fun clearSession(context: Context) {
@@ -65,6 +73,7 @@ object CloudflareApiClient {
             .remove(KEY_EMAIL)
             .putBoolean(KEY_IS_GUEST, true)
             .apply()
+        runCatching { com.example.data.membership.WatchTimeTracker.getInstance(context).onAccountChanged() }
     }
 
     suspend fun ensureSession(context: Context): String? = authMutex.withLock {
@@ -168,34 +177,48 @@ object CloudflareApiClient {
 
     private fun executeJson(req: Request): JSONObject {
         val isIdempotentGet = req.method.equals("GET", ignoreCase = true)
-        val maxAttempts = if (isIdempotentGet) 3 else 1
+        val origUrl = req.url.toString()
+        val candidateUrls = listOf(origUrl) + if (origUrl.startsWith(BASE_URL)) {
+            FALLBACK_BASE_URLS.map { origUrl.replaceFirst(BASE_URL, it) }
+        } else {
+            emptyList()
+        }
         var lastError: Throwable? = null
 
-        for (attempt in 0 until maxAttempts) {
-            try {
-                httpClient.newCall(req).execute().use { resp ->
-                    val raw = resp.body?.string().orEmpty()
-                    val obj = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
-                    if (!obj.has("ok")) obj.put("ok", resp.isSuccessful)
-                    obj.put("_httpCode", resp.code)
-                    if (!resp.isSuccessful) {
-                        if (resp.code == 401) {
-                            onUnauthorizedListener?.invoke()
+        for (targetUrl in candidateUrls) {
+            val targetReq = if (targetUrl == req.url.toString()) req else req.newBuilder().url(targetUrl).build()
+            val maxAttempts = if (isIdempotentGet) 2 else 1
+
+            for (attempt in 0 until maxAttempts) {
+                try {
+                    httpClient.newCall(targetReq).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+                        if (!obj.has("ok")) obj.put("ok", resp.isSuccessful)
+                        obj.put("_httpCode", resp.code)
+                        if (!resp.isSuccessful) {
+                            if (resp.code == 401) {
+                                onUnauthorizedListener?.invoke()
+                            }
+                            val safeErr = UserFacingErrorMapper.mapHttpError(resp.code, obj.optString("error"))
+                            obj.put("error", safeErr)
+                            if (isIdempotentGet && resp.code in 500..599) {
+                                if (attempt < maxAttempts - 1) {
+                                    Thread.sleep((250L * (1 shl attempt)))
+                                    return@use
+                                }
+                                // Try fallback host on 5xx
+                                break
+                            }
                         }
-                        val safeErr = UserFacingErrorMapper.mapHttpError(resp.code, obj.optString("error"))
-                        obj.put("error", safeErr)
-                        if (isIdempotentGet && resp.code in 500..599 && attempt < maxAttempts - 1) {
-                            Thread.sleep((300L * (1 shl attempt)))
-                            return@use
-                        }
+                        return obj
                     }
-                    return obj
-                }
-            } catch (e: Throwable) {
-                lastError = e
-                if (isIdempotentGet && attempt < maxAttempts - 1) {
-                    runCatching { Thread.sleep((300L * (1 shl attempt))) }
-                    continue
+                } catch (e: Throwable) {
+                    lastError = e
+                    if (isIdempotentGet && attempt < maxAttempts - 1) {
+                        runCatching { Thread.sleep((250L * (1 shl attempt))) }
+                        continue
+                    }
                 }
             }
         }
