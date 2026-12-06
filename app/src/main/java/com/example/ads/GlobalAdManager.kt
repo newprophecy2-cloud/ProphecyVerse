@@ -20,45 +20,45 @@ class GlobalAdManager private constructor(context: Context) {
     private val consentManager = AdConsentManager()
     private val fallbackManager = AdFallbackManager()
 
-    val adMobManager = AdMobManager(appContext) { placementId, format, unitId, event, errCode, errMsg ->
-        if (event == AdEventType.IMPRESSION) {
-            frequencyController.recordShown(placementId, format)
+    private val eventReporter: (String, AdFormat, String, AdEventType, String?, String?) -> Unit =
+        { placementId, format, unitId, event, errCode, errMsg ->
+            if (event == AdEventType.IMPRESSION) {
+                frequencyController.recordShown(placementId, format)
+            }
+            if (event == AdEventType.LOADED || event == AdEventType.IMPRESSION) {
+                fallbackManager.recordSuccess(placementId)
+                routingEngine.recordSuccess("admob")
+            } else if (event == AdEventType.FAILED) {
+                fallbackManager.recordFailure(placementId)
+                routingEngine.recordFailure("admob", errCode == "3", snapshot.value.routing)
+            }
+            scope.launch {
+                configRepository.reportEvent(placementId, format, unitId, event, errCode, errMsg)
+            }
         }
-        if (event == AdEventType.LOADED || event == AdEventType.IMPRESSION) {
-            fallbackManager.recordSuccess(placementId)
-            routingEngine.recordSuccess("admob")
-        } else if (event == AdEventType.FAILED) {
-            fallbackManager.recordFailure(placementId)
-            routingEngine.recordFailure("admob", errCode == "3", snapshot.value.routing)
-        }
-        scope.launch {
-            configRepository.reportEvent(placementId, format, unitId, event, errCode, errMsg)
-        }
-    }
 
-    val routingEngine: AdRoutingEngine = AdRoutingEngine(
-        mapOf(
-            "admob" to AdMobProviderAdapter(adMobManager),
-            "applovin" to MediationAdapterDescriptor(
-                providerId = "applovin",
-                displayName = "AppLovin (AdMob Mediation)",
-                supportedFormats = setOf(AdFormat.BANNER, AdFormat.NATIVE, AdFormat.INTERSTITIAL, AdFormat.REWARDED),
-                adapterClassName = "com.google.ads.mediation.applovin.AppLovinMediationAdapter",
-            ),
-            "unity_ads" to MediationAdapterDescriptor(
-                providerId = "unity_ads",
-                displayName = "Unity Ads (AdMob Mediation)",
-                supportedFormats = setOf(AdFormat.BANNER, AdFormat.INTERSTITIAL, AdFormat.REWARDED),
-                adapterClassName = "com.google.ads.mediation.unity.UnityMediationAdapter",
-            ),
-        )
+    val adMobManager = AdMobManager(appContext, eventReporter)
+    val appLovinProvider = AppLovinDirectProvider(appContext, eventReporter)
+    val unityAdsProvider = UnityAdsDirectProvider(appContext, eventReporter)
+    val halalAdzProvider = HalalAdzConditionalProvider()
+    val petalAdsProvider = PetalAdsConditionalProvider()
+    val adMobProvider = AdMobProviderAdapter(adMobManager)
+
+    val providers: Map<String, IndependentAdProvider> = mapOf(
+        "admob" to adMobProvider,
+        "applovin" to appLovinProvider,
+        "unity_ads" to unityAdsProvider,
+        "halaladz" to halalAdzProvider,
+        "petal_ads" to petalAdsProvider,
     )
+
+    val routingEngine: AdRoutingEngine = AdRoutingEngine(providers)
 
     fun initialize(activity: Activity) {
         adMobManager.registerActivity(activity)
-        adMobManager.initializeSdk()
         scope.launch {
             val snap = configRepository.refresh(force = true)
+            initializeEnabledProviders(snap)
             consentManager.gatherConsent(activity, snap.config.consentRequired) {
                 if (snap.config.preloadEnabled) {
                     preloadCriticalAds(snap)
@@ -67,13 +67,30 @@ class GlobalAdManager private constructor(context: Context) {
         }
     }
 
+    private fun initializeEnabledProviders(snap: RemoteAdConfigSnapshot) {
+        for (ep in snap.enabledProviders) {
+            if (!ep.enabled || ep.integrationStatus == "NOT_INTEGRATED") continue
+            val provider = providers[ep.platformId] ?: continue
+            if (!provider.isSdkAvailable()) continue
+            provider.initialize(ep.appId, ep.testMode)
+        }
+    }
+
     fun refreshConfig(force: Boolean = true) {
         scope.launch {
             val snap = configRepository.refresh(force = force)
+            initializeEnabledProviders(snap)
             if (snap.config.preloadEnabled) {
                 preloadCriticalAds(snap)
             }
         }
+    }
+
+    fun resolveActiveProvider(format: AdFormat): IndependentAdProvider? {
+        val snap = snapshot.value
+        val chain = routingEngine.resolveProviderChain(format, snap)
+        return chain.filterIsInstance<IndependentAdProvider>().firstOrNull { it.isInitialized() }
+            ?: chain.filterIsInstance<IndependentAdProvider>().firstOrNull()
     }
 
     fun onActivityResumed(activity: Activity, isPlayerActive: Boolean) {

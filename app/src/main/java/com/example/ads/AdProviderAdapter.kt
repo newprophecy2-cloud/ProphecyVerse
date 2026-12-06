@@ -18,6 +18,8 @@ data class EnabledProviderConfig(
     val priority: Int,
     val healthStatus: ProviderHealth,
     val supportedFormats: Set<AdFormat>,
+    val appId: String? = null,
+    val testMode: Boolean = true,
 )
 
 data class CountryRuleConfig(
@@ -50,9 +52,10 @@ interface AdProviderAdapter {
 
 class AdMobProviderAdapter(
     private val adMobManager: AdMobManager,
-) : AdProviderAdapter {
+) : IndependentAdProvider {
     override val providerId: String = "admob"
     override val displayName: String = "Google AdMob"
+    override val sdkVersion: String = "23.6.0"
     override val supportedFormats: Set<AdFormat> = setOf(
         AdFormat.BANNER,
         AdFormat.NATIVE,
@@ -63,21 +66,10 @@ class AdMobProviderAdapter(
     )
 
     override fun isSdkAvailable(): Boolean = true
+    override fun isInitialized(): Boolean = true
     override fun initialize() = adMobManager.initializeSdk()
-}
-
-class MediationAdapterDescriptor(
-    override val providerId: String,
-    override val displayName: String,
-    override val supportedFormats: Set<AdFormat>,
-    private val adapterClassName: String,
-) : AdProviderAdapter {
-    override fun isSdkAvailable(): Boolean = runCatching {
-        Class.forName(adapterClassName)
-        true
-    }.getOrDefault(false)
-
-    override fun initialize() {
-        // Initialized automatically by Google Mobile Ads Mediation SDK when MobileAds.initialize() runs.
+    override fun initialize(appIdOrKey: String?, testMode: Boolean, onReady: (Boolean, String?) -> Unit) {
+        adMobManager.initializeSdk()
+        onReady(true, null)
     }
 }

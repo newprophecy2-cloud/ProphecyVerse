@@ -222,6 +222,8 @@ class RemoteAdConfigRepository(context: Context) {
                     priority = ep.optInt("priority", 10),
                     healthStatus = runCatching { ProviderHealth.valueOf(ep.optString("healthStatus", "HEALTHY")) }.getOrDefault(ProviderHealth.HEALTHY),
                     supportedFormats = List(fArr.length()) { AdFormat.fromString(fArr.optString(it)) }.toSet(),
+                    appId = ep.optString("appId").takeIf { it.isNotBlank() && it != "null" },
+                    testMode = ep.optBoolean("testMode", true),
                 )
             )
         }
