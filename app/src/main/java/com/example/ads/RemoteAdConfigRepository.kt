@@ -140,6 +140,7 @@ class RemoteAdConfigRepository(context: Context) {
                 cooldownSec = p.optInt("cooldownSec", 0),
                 minItemsBetweenAds = p.optInt("minItemsBetweenAds", 0),
                 priority = p.optInt("priority", 50),
+                isScheduleActive = p.optBoolean("isScheduleActive", true),
             )
         }
 
@@ -159,10 +160,23 @@ class RemoteAdConfigRepository(context: Context) {
                 allowAppOpen = r.optBoolean("allowAppOpen", true),
                 allowRewarded = r.optBoolean("allowRewarded", true),
                 allowRewardedInterstitial = r.optBoolean("allowRewardedInterstitial", true),
+                allowWatchToEarn = r.optBoolean("allowWatchToEarn", r.optBoolean("allowRewarded", true)),
                 frequencyMultiplier = r.optDouble("frequencyMultiplier", 1.0),
                 dailyAdCap = r.optInt("dailyAdCap", 40),
             )
         }
+
+        val serverNowMs = json.optLong("serverNowMs", 0L)
+        val cdObj = json.optJSONObject("cooldown")
+        val cooldown = if (cdObj != null) {
+            AdServerCooldown(
+                cooldownSeconds = cdObj.optInt("cooldownSeconds", rewardCfg.cooldownSeconds),
+                lastAdAtMs = cdObj.optLong("lastAdAtMs", 0L),
+                expiresAtMs = cdObj.optLong("expiresAtMs", 0L),
+                remainingSeconds = cdObj.optInt("remainingSeconds", 0),
+                serverNowMs = serverNowMs,
+            )
+        } else null
 
         return RemoteAdConfigSnapshot(
             version = json.optInt("version", cfg.configVersion),
@@ -171,6 +185,8 @@ class RemoteAdConfigRepository(context: Context) {
             rewardConfig = rewardCfg,
             placements = placementsMap.ifEmpty { AdPlacementRegistry.defaultSnapshot().placements },
             userRules = rulesMap.ifEmpty { AdPlacementRegistry.defaultSnapshot().userRules },
+            cooldown = cooldown,
+            serverNowMs = serverNowMs,
             fetchedAtMs = fetchedAtMs,
         )
     }

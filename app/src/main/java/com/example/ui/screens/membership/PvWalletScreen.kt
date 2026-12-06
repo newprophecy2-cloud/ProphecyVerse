@@ -540,37 +540,96 @@ fun PvWalletScreen(
                 }
             }
 
-            // Watch Ads & Earn Card (Optimized Ad Lifecycle + SSV verification)
+            // Watch Ads & Earn Card (Optimized Ad Lifecycle + SSV verification + Live Monotonic Cooldown)
             item {
                 val adCfg = dynamicConfig.adRewardConfig
-                MembershipCard {
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                val globalAdMgr = remember(ctx) { com.example.ads.GlobalAdManager.getInstance(ctx) }
+                val adSnap by globalAdMgr.snapshot.collectAsStateWithLifecycle()
+                val resolvedEarn = remember(adSnap) { globalAdMgr.resolveForPlacement(com.example.ads.AdPlacementRegistry.ADS_EARN) }
+
+                var liveCooldownSec by remember(adStatus.cooldownExpiresAtElapsedMs, adStatus.cooldownRemainingSeconds) {
+                    mutableStateOf(adStatus.cooldownRemainingSeconds)
+                }
+                androidx.compose.runtime.LaunchedEffect(adStatus.cooldownExpiresAtElapsedMs, adStatus.cooldownRemainingSeconds) {
+                    val deadline = adStatus.cooldownExpiresAtElapsedMs
+                    if (deadline > 0L) {
+                        while (true) {
+                            val rem = ((deadline - android.os.SystemClock.elapsedRealtime() + 999L) / 1000L).coerceAtLeast(0L)
+                            liveCooldownSec = rem
+                            if (rem <= 0L) {
+                                viewModel.refresh()
+                                break
+                            }
+                            kotlinx.coroutines.delay(1000L)
+                        }
+                    } else {
+                        liveCooldownSec = adStatus.cooldownRemainingSeconds.coerceAtLeast(0L)
+                    }
+                }
+
+                val isCooldownActive = liveCooldownSec > 0L
+                val isEarnAvailable = adCfg.enabled && adStatus.isBackendConfigured && resolvedEarn != null
+                val adBusy = adState is com.example.data.membership.AdLifecycleState.Loading ||
+                    adState is com.example.data.membership.AdLifecycleState.Showing ||
+                    adState is com.example.data.membership.AdLifecycleState.Verifying
+
+                val statusText = when {
+                    !isEarnAvailable -> "Temporarily unavailable"
+                    adState is com.example.data.membership.AdLifecycleState.Loading -> "Ad loading..."
+                    adState is com.example.data.membership.AdLifecycleState.Showing -> "Ad currently showing"
+                    adState is com.example.data.membership.AdLifecycleState.Verifying -> "Reward verification pending..."
+                    isCooldownActive -> "Cooldown active (${liveCooldownSec}s)"
+                    adState is com.example.data.membership.AdLifecycleState.Success -> "Reward completed"
+                    else -> "Available to watch"
+                }
+
+                MembershipCard(
+                    borderColor = if (isCooldownActive) AccentGold else com.example.ui.theme.LocalAppThemePalette.current.border
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.OndemandVideo, contentDescription = null, tint = AccentGold, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Watch Ads & Earn", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(6.dp))
-                    MembershipKeyValueRow("Status", if (adCfg.enabled && adStatus.isBackendConfigured) "Active" else "Unavailable")
+                    MembershipKeyValueRow("Status", statusText)
                     MembershipKeyValueRow("Reward", "+${adCfg.rewardPoints} PV Coins")
-                    MembershipKeyValueRow("Cooldown Remaining", "${adStatus.cooldownRemainingSeconds}s")
+                    MembershipKeyValueRow(
+                        "Cooldown Remaining",
+                        if (isCooldownActive) "${liveCooldownSec}s (Active)" else "Ready (0s)"
+                    )
                     MembershipKeyValueRow("Daily Remaining", adStatus.dailyRemainingCount?.toString() ?: "—")
+                    if (isCooldownActive) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = AccentGold.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Cooldown active — next ad available in ${liveCooldownSec}s",
+                                color = AccentGold,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
-                    val adBusy = adState is com.example.data.membership.AdLifecycleState.Loading ||
-                        adState is com.example.data.membership.AdLifecycleState.Showing ||
-                        adState is com.example.data.membership.AdLifecycleState.Verifying
                     Button(
                         onClick = { adManager.startRewardedAdFlow() },
-                        enabled = !adBusy && adCfg.enabled && adStatus.isBackendConfigured && !isOffline,
+                        enabled = !adBusy && !isCooldownActive && isEarnAvailable && !isOffline,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = com.example.ui.theme.LocalAppThemePalette.current.brand
+                            containerColor = if (isCooldownActive) Color(0xFF475569) else com.example.ui.theme.LocalAppThemePalette.current.brand
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        val btnLabel = when (val st = adState) {
+                        val btnLabel = when (adState) {
                             is com.example.data.membership.AdLifecycleState.Loading -> "Loading Ad..."
-                            is com.example.data.membership.AdLifecycleState.Showing -> "Watching Ad (${st.secondsRemaining}s)..."
+                            is com.example.data.membership.AdLifecycleState.Showing -> "Watching Ad..."
                             is com.example.data.membership.AdLifecycleState.Verifying -> "Verifying Reward..."
-                            else -> "Watch Ad (+${adCfg.rewardPoints} PV)"
+                            else -> if (isCooldownActive) "Cooldown (${liveCooldownSec}s)" else if (!isEarnAvailable) "Temporarily Unavailable" else "Watch Ad (+${adCfg.rewardPoints} PV)"
                         }
                         Text(btnLabel, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }

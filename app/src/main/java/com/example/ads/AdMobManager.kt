@@ -387,6 +387,116 @@ class AdMobManager(
         return true
     }
 
+    fun loadAndShowRewardedInterstitial(
+        placementId: String,
+        adUnitId: String,
+        userId: String?,
+        adSessionId: String,
+        timeoutMs: Long = 10_000L,
+        onShowing: () -> Unit,
+        onRewardEarned: (Int) -> Unit,
+        onDismissWithoutReward: () -> Unit,
+        onFailed: (String) -> Unit,
+    ) {
+        val activity = currentActivity()
+        if (activity == null) {
+            onFailed("No active screen available to display ad.")
+            return
+        }
+        initializeSdk()
+
+        fun showAd(ad: RewardedInterstitialAd) {
+            if (!userId.isNullOrBlank()) {
+                val ssv = ServerSideVerificationOptions.Builder()
+                    .setUserId(userId)
+                    .setCustomData(adSessionId)
+                    .build()
+                ad.setServerSideVerificationOptions(ssv)
+            }
+            var earned = false
+            var rewardAmount = 1
+            ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+                override fun onAdShowedFullScreenContent() {
+                    onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.IMPRESSION, null, null)
+                    onShowing()
+                }
+
+                override fun onAdClicked() {
+                    onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.CLICK, null, null)
+                }
+
+                override fun onAdDismissedFullScreenContent() {
+                    if (earned) {
+                        onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.REWARD_EARNED, null, null)
+                        onRewardEarned(rewardAmount)
+                    } else {
+                        onDismissWithoutReward()
+                    }
+                }
+
+                override fun onAdFailedToShowFullScreenContent(error: AdError) {
+                    onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.FAILED, error.code.toString(), error.message)
+                    onFailed("Ad failed to display: ${error.message}")
+                }
+            }
+            ad.show(activity) { rewardItem ->
+                earned = true
+                rewardAmount = rewardItem.amount
+            }
+        }
+
+        val ready = cachedRewardedInterstitial
+        if (ready != null) {
+            cachedRewardedInterstitial = null
+            showAd(ready)
+            return
+        }
+
+        if (isRewardedInterstitialLoading) {
+            onFailed("Rewarded interstitial ad is already loading, please wait.")
+            return
+        }
+        isRewardedInterstitialLoading = true
+        onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.REQUEST, null, null)
+
+        var timedOut = false
+        val timeoutJob = scope.launch {
+            delay(timeoutMs)
+            if (isRewardedInterstitialLoading) {
+                timedOut = true
+                isRewardedInterstitialLoading = false
+                onFailed("Ad request timed out. Please try again.")
+            }
+        }
+
+        RewardedInterstitialAd.load(
+            appContext,
+            adUnitId,
+            AdRequest.Builder().build(),
+            object : RewardedInterstitialAdLoadCallback() {
+                override fun onAdLoaded(ad: RewardedInterstitialAd) {
+                    timeoutJob.cancel()
+                    isRewardedInterstitialLoading = false
+                    if (timedOut) {
+                        cachedRewardedInterstitial = ad
+                        return
+                    }
+                    onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.LOADED, null, null)
+                    showAd(ad)
+                }
+
+                override fun onAdFailedToLoad(error: LoadAdError) {
+                    timeoutJob.cancel()
+                    isRewardedInterstitialLoading = false
+                    if (!timedOut) {
+                        onEvent(placementId, AdFormat.REWARDED_INTERSTITIAL, adUnitId, AdEventType.FAILED, error.code.toString(), error.message)
+                        onFailed("No ad available right now (${error.code}).")
+                    }
+                }
+            }
+        )
+    }
+
     fun loadAppOpen(placementId: String, adUnitId: String) {
         val ageMs = System.currentTimeMillis() - appOpenLoadedAtMs
         if (cachedAppOpen != null && ageMs < 4 * 3600_000L) return

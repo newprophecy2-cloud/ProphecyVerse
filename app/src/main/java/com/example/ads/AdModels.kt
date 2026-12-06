@@ -74,6 +74,7 @@ data class AdPlacementConfig(
     val cooldownSec: Int = 0,
     val minItemsBetweenAds: Int = 0,
     val priority: Int = 50,
+    val isScheduleActive: Boolean = true,
 )
 
 data class AdUserRule(
@@ -85,11 +86,21 @@ data class AdUserRule(
     val allowAppOpen: Boolean = true,
     val allowRewarded: Boolean = true,
     val allowRewardedInterstitial: Boolean = true,
+    val allowWatchToEarn: Boolean = true,
     val frequencyMultiplier: Double = 1.0,
     val dailyAdCap: Int = 40,
 ) {
-    fun allowsFormat(format: AdFormat): Boolean {
-        if (format == AdFormat.REWARDED) return allowRewarded
+    fun allowsFormat(format: AdFormat): Boolean = allowsPlacementFormat("", format)
+
+    fun allowsPlacementFormat(placementId: String, format: AdFormat): Boolean {
+        if (placementId == AdPlacementRegistry.ADS_EARN) {
+            if (!allowWatchToEarn) return false
+            return when (format) {
+                AdFormat.REWARDED -> allowRewarded
+                AdFormat.REWARDED_INTERSTITIAL -> allowRewardedInterstitial
+                else -> true
+            }
+        }
         if (!adsEnabled) return false
         return when (format) {
             AdFormat.BANNER -> allowBanner
@@ -101,6 +112,14 @@ data class AdUserRule(
         }
     }
 }
+
+data class AdServerCooldown(
+    val cooldownSeconds: Int = 60,
+    val lastAdAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val remainingSeconds: Int = 0,
+    val serverNowMs: Long = 0L,
+)
 
 data class AdRewardConfig(
     val enabled: Boolean = true,
@@ -118,6 +137,8 @@ data class RemoteAdConfigSnapshot(
     val rewardConfig: AdRewardConfig = AdRewardConfig(),
     val placements: Map<String, AdPlacementConfig> = emptyMap(),
     val userRules: Map<AdAccountTier, AdUserRule> = emptyMap(),
+    val cooldown: AdServerCooldown? = null,
+    val serverNowMs: Long = 0L,
     val fetchedAtMs: Long = 0L,
 )
 

@@ -98,6 +98,16 @@ class MembershipRepository private constructor(private val context: Context) {
     private var lastBootstrapAtMs: Long = 0L
 
     init {
+        val savedExpUtc = uiPrefs.getLong("ad_cd_expires_utc_ms", 0L)
+        if (savedExpUtc > System.currentTimeMillis()) {
+            val rem = ((savedExpUtc - System.currentTimeMillis() + 999L) / 1000L).coerceAtLeast(0L)
+            if (rem > 0L) {
+                _adRewardStatus.value = _adRewardStatus.value.copy(
+                    cooldownRemainingSeconds = rem,
+                    cooldownExpiresAtElapsedMs = android.os.SystemClock.elapsedRealtime() + rem * 1000L,
+                )
+            }
+        }
         scope.launch {
             authManager.authState.collect { state ->
                 when (state) {
@@ -241,8 +251,34 @@ class MembershipRepository private constructor(private val context: Context) {
         )
 
         val adsToday = userObj?.optInt("ads_daily_count", 0) ?: 0
+        val adCdObj = res.optJSONObject("adCooldown")
+        val serverNowMs = res.optLong("serverNowMs", System.currentTimeMillis())
+        val serverRemSec = if (adCdObj != null) {
+            adCdObj.optLong("remainingSeconds", 0L).coerceAtLeast(0L)
+        } else {
+            val lastAdMs = userObj?.optLong("last_ad_at_ms", 0L) ?: 0L
+            val cdSec = config.adRewardConfig.cooldownSeconds ?: 0L
+            if (lastAdMs > 0L && cdSec > 0L) {
+                val exp = lastAdMs + cdSec * 1000L
+                if (exp > serverNowMs) ((exp - serverNowMs + 999L) / 1000L) else 0L
+            } else 0L
+        }
+        val elapsedDeadlineMs = if (serverRemSec > 0L) {
+            android.os.SystemClock.elapsedRealtime() + serverRemSec * 1000L
+        } else 0L
+        if (serverRemSec > 0L) {
+            uiPrefs.edit()
+                .putLong("ad_cd_expires_utc_ms", serverNowMs + serverRemSec * 1000L)
+                .putLong("ad_cd_saved_elapsed_ms", android.os.SystemClock.elapsedRealtime())
+                .apply()
+        } else {
+            uiPrefs.edit().remove("ad_cd_expires_utc_ms").remove("ad_cd_saved_elapsed_ms").apply()
+        }
+
         _adRewardStatus.value = AdRewardStatus(
             enabled = config.adRewardConfig.enabled,
+            cooldownRemainingSeconds = serverRemSec,
+            cooldownExpiresAtElapsedMs = elapsedDeadlineMs,
             dailyRemainingCount = config.adRewardConfig.dailyLimit?.let { (it - adsToday).coerceAtLeast(0) },
             perUserRemainingCount = config.adRewardConfig.perUserLimit,
             isSdkAvailable = true,
@@ -343,6 +379,24 @@ class MembershipRepository private constructor(private val context: Context) {
                 message = "Manual claim required in Watch to Earn Roadmap."
             )
         )
+
+    fun syncAdCooldown(remainingSeconds: Long, serverNowMs: Long = System.currentTimeMillis()) {
+        val rem = remainingSeconds.coerceAtLeast(0L)
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val deadlineElapsed = if (rem > 0L) nowElapsed + rem * 1000L else 0L
+        if (rem > 0L) {
+            uiPrefs.edit()
+                .putLong("ad_cd_expires_utc_ms", serverNowMs + rem * 1000L)
+                .putLong("ad_cd_saved_elapsed_ms", nowElapsed)
+                .apply()
+        } else {
+            uiPrefs.edit().remove("ad_cd_expires_utc_ms").remove("ad_cd_saved_elapsed_ms").apply()
+        }
+        _adRewardStatus.value = _adRewardStatus.value.copy(
+            cooldownRemainingSeconds = rem,
+            cooldownExpiresAtElapsedMs = deadlineElapsed,
+        )
+    }
 
     suspend fun verifyAdReward(adSessionId: String, @Suppress("UNUSED_PARAMETER") verificationToken: String): MembershipOpResult<AdRewardVerifyResponseDto> =
         runMutation("ad_$adSessionId") {

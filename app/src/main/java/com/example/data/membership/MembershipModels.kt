@@ -295,10 +295,12 @@ data class AdRewardConfig(
 data class AdRewardStatus(
     val enabled: Boolean = false,
     val cooldownRemainingSeconds: Long = 0L,
+    val cooldownExpiresAtElapsedMs: Long = 0L,
     val dailyRemainingCount: Int? = null,
     val perUserRemainingCount: Int? = null,
     val isSdkAvailable: Boolean = false,
-    val isBackendConfigured: Boolean = false
+    val isBackendConfigured: Boolean = false,
+    val isTierEligible: Boolean = true,
 )
 
 enum class RedeemRewardType(val wireValue: String, val displayLabel: String) {

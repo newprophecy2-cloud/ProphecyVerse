@@ -32,11 +32,15 @@ class AdFrequencyController(context: Context) {
         rule: AdUserRule,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
+        if (resolved.placementId == AdPlacementRegistry.ADS_EARN) {
+            // Watch-to-Earn daily limits & cooldowns are server-authoritative and independent of ordinary ad caps
+            return true
+        }
         if (rule.dailyAdCap > 0 && getDailyCount("global_total") >= rule.dailyAdCap) {
             return false
         }
         val effectiveCap = (resolved.frequencyCap * rule.frequencyMultiplier).toInt()
-        if (resolved.frequencyCap > 0 && resolved.format != AdFormat.REWARDED) {
+        if (resolved.frequencyCap > 0) {
             if (effectiveCap <= 0 || getDailyCount("p_${resolved.placementId}") >= effectiveCap) {
                 return false
             }

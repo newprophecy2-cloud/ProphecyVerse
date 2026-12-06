@@ -62,10 +62,18 @@ class AdRewardManager private constructor(private val context: Context) {
         scope.launch {
             _state.value = AdLifecycleState.Loading
             val globalAdManager = GlobalAdManager.getInstance(context)
-            globalAdManager.configRepository.refresh(force = false)
+            val snap = globalAdManager.configRepository.refresh(force = true)
+            // Update server cooldown if returned by /v1/ads/config
+            snap.cooldown?.let { cd ->
+                membershipRepo.syncAdCooldown(cd.remainingSeconds.toLong(), snap.serverNowMs.takeIf { it > 0L } ?: System.currentTimeMillis())
+                if (cd.remainingSeconds > 0) {
+                    _state.value = AdLifecycleState.Failed("Cooldown active: please wait ${cd.remainingSeconds}s.")
+                    return@launch
+                }
+            }
             val resolved = globalAdManager.resolveForPlacement(AdPlacementRegistry.ADS_EARN)
             if (resolved == null) {
-                _state.value = AdLifecycleState.Failed("Rewarded ads are currently disabled or capped for your account.")
+                _state.value = AdLifecycleState.Failed("Watch-to-Earn ads are currently disabled or capped for your account.")
                 return@launch
             }
 
@@ -73,20 +81,11 @@ class AdRewardManager private constructor(private val context: Context) {
             val uid = context.getSharedPreferences("pv_cf_auth_prefs", Context.MODE_PRIVATE)
                 .getString("uid", null)?.takeIf { it.isNotBlank() }
 
-            globalAdManager.adMobManager.loadAndShowRewarded(
-                placementId = resolved.placementId,
-                adUnitId = resolved.adUnitId,
-                userId = uid,
-                adSessionId = sessionId,
-                timeoutMs = globalAdManager.snapshot.value.config.requestTimeoutMs.coerceAtLeast(10_000L),
-                onShowing = {
-                    _state.value = AdLifecycleState.Showing(0)
-                },
-                onRewardEarned = { rewardAmount ->
-                    if (!creditedSessions.add(sessionId)) {
-                        _state.value = AdLifecycleState.Failed("Duplicate ad session blocked.")
-                        return@loadAndShowRewarded
-                    }
+            val onShowingCb: () -> Unit = { _state.value = AdLifecycleState.Showing(0) }
+            val onRewardEarnedCb: (Int) -> Unit = { rewardAmount ->
+                if (!creditedSessions.add(sessionId)) {
+                    _state.value = AdLifecycleState.Failed("Duplicate ad session blocked.")
+                } else {
                     scope.launch {
                         _state.value = AdLifecycleState.Verifying
                         val verifyJson = runCatching {
@@ -101,23 +100,62 @@ class AdRewardManager private constructor(private val context: Context) {
                         if (verifyJson != null && verifyJson.optBoolean("ok", false)) {
                             val pts = verifyJson.optLong("pointsAwarded", 0L)
                             val msg = verifyJson.optString("message", "Earned +$pts PV Coins!")
+                            val cdObj = verifyJson.optJSONObject("cooldown")
+                            val srvNow = verifyJson.optLong("serverNowMs", System.currentTimeMillis())
+                            if (cdObj != null) {
+                                membershipRepo.syncAdCooldown(cdObj.optLong("remainingSeconds", 0L), srvNow)
+                            }
                             runCatching { membershipRepo.refreshAll(forceConfigRefresh = false) }
                             _state.value = AdLifecycleState.Success(message = msg, pointsAwarded = pts)
                         } else {
                             creditedSessions.remove(sessionId)
+                            val cdObj = verifyJson?.optJSONObject("cooldown")
+                            if (cdObj != null) {
+                                membershipRepo.syncAdCooldown(
+                                    cdObj.optLong("remainingSeconds", 0L),
+                                    verifyJson.optLong("serverNowMs", System.currentTimeMillis())
+                                )
+                            }
                             val errMsg = verifyJson?.optString("error")
                                 ?: "Failed to verify ad reward with server."
                             _state.value = AdLifecycleState.Failed(errMsg)
                         }
                     }
-                },
-                onDismissWithoutReward = {
-                    _state.value = AdLifecycleState.Failed("Ad was closed before earning the reward.")
-                },
-                onFailed = { errMsg ->
-                    _state.value = AdLifecycleState.Failed(errMsg)
-                },
-            )
+                }
+            }
+            val onDismissWithoutRewardCb: () -> Unit = {
+                _state.value = AdLifecycleState.Failed("Ad was closed before earning the reward.")
+            }
+            val onFailedCb: (String) -> Unit = { errMsg ->
+                _state.value = AdLifecycleState.Failed(errMsg)
+            }
+            val timeoutMs = snap.config.requestTimeoutMs.coerceAtLeast(10_000L)
+
+            if (resolved.format == com.example.ads.AdFormat.REWARDED_INTERSTITIAL) {
+                globalAdManager.adMobManager.loadAndShowRewardedInterstitial(
+                    placementId = resolved.placementId,
+                    adUnitId = resolved.adUnitId,
+                    userId = uid,
+                    adSessionId = sessionId,
+                    timeoutMs = timeoutMs,
+                    onShowing = onShowingCb,
+                    onRewardEarned = onRewardEarnedCb,
+                    onDismissWithoutReward = onDismissWithoutRewardCb,
+                    onFailed = onFailedCb,
+                )
+            } else {
+                globalAdManager.adMobManager.loadAndShowRewarded(
+                    placementId = resolved.placementId,
+                    adUnitId = resolved.adUnitId,
+                    userId = uid,
+                    adSessionId = sessionId,
+                    timeoutMs = timeoutMs,
+                    onShowing = onShowingCb,
+                    onRewardEarned = onRewardEarnedCb,
+                    onDismissWithoutReward = onDismissWithoutRewardCb,
+                    onFailed = onFailedCb,
+                )
+            }
         }
     }
 

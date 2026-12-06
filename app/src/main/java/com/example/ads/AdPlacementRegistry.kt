@@ -46,7 +46,7 @@ object AdPlacementRegistry {
             AdPlacementConfig(VIDEO_PLAYER, "Video Player", false, AdFormat.BANNER, listOf(AdFormat.BANNER), TEST_BANNER_UNIT, "BELOW_PLAYER", 10, 60),
             AdPlacementConfig(DOWNLOADS, "Downloads", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "BOTTOM"),
             AdPlacementConfig(PROFILE, "Profile", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "FOOTER"),
-            AdPlacementConfig(ADS_EARN, "Ads Earn", true, AdFormat.REWARDED, listOf(AdFormat.REWARDED), TEST_REWARDED_UNIT, "ACTION_BUTTON", 10, 60),
+            AdPlacementConfig(ADS_EARN, "Ads Earn", true, AdFormat.REWARDED, listOf(AdFormat.REWARDED, AdFormat.REWARDED_INTERSTITIAL), TEST_REWARDED_UNIT, "ACTION_BUTTON", 10, 60),
             AdPlacementConfig(PREMIUM, "Premium", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "BOTTOM"),
             AdPlacementConfig(GALLERY, "Gallery", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "FEED_INLINE", 10, 0, 4),
             AdPlacementConfig(COMMENTS, "Comments", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE), TEST_NATIVE_UNIT, "COMMENTS_TOP", 15, 0, 5),
