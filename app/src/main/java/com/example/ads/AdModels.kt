@@ -130,6 +130,15 @@ data class AdRewardConfig(
     val premiumBonusPercent: Int = 25,
 )
 
+data class AdCountryRule(
+    val countryCode: String = "DEFAULT",
+    val countryName: String = "Global Default",
+    val enabled: Boolean = true,
+    val enabledFormats: Set<AdFormat> = emptySet(),
+    val frequencyMultiplier: Double = 1.0,
+    val dailyCap: Int = 40,
+)
+
 data class RemoteAdConfigSnapshot(
     val version: Int = 1,
     val effectiveTier: AdAccountTier = AdAccountTier.GUEST,
@@ -141,9 +150,7 @@ data class RemoteAdConfigSnapshot(
     val serverNowMs: Long = 0L,
     val expiresAtMs: Long = 0L,
     val country: String = "DEFAULT",
-    val countryRule: CountryRuleConfig? = null,
-    val routing: RoutingPolicyConfig = RoutingPolicyConfig(),
-    val enabledProviders: List<EnabledProviderConfig> = emptyList(),
+    val countryRule: AdCountryRule? = null,
     val fetchedAtMs: Long = 0L,
 )
 

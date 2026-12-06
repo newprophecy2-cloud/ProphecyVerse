@@ -32,7 +32,3 @@
 -keep class org.videolan.libvlc.** { *; }
 -keep class com.example.ads.** { *; }
 -keep class com.google.android.gms.ads.** { *; }
--keep class com.applovin.** { *; }
--keep class com.unity3d.** { *; }
--dontwarn com.applovin.**
--dontwarn com.unity3d.**

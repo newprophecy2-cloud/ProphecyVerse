@@ -126,8 +126,6 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation("com.google.android.gms:play-services-ads:23.6.0")
-  implementation("com.applovin:applovin-sdk:13.0.1")
-  implementation("com.unity3d.ads:unity-ads:4.12.5")
   implementation("com.google.android.ump:user-messaging-platform:3.1.0")
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)

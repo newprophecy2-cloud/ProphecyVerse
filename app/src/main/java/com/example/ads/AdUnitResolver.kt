@@ -17,9 +17,18 @@ class AdUnitResolver {
         val rule = snapshot.userRules[tier] ?: snapshot.userRules[AdAccountTier.GUEST] ?: AdUserRule(tier)
         if (!rule.allowsPlacementFormat(placement.placementId, placement.adFormat)) return null
 
+        val countryRule = snapshot.countryRule
+        if (countryRule != null) {
+            if (!countryRule.enabled) return null
+            if (countryRule.enabledFormats.isNotEmpty() && !countryRule.enabledFormats.contains(placement.adFormat)) {
+                return null
+            }
+        }
+
         val unitId = when {
             AdConfigurationValidator.isValidAdUnitId(placement.resolvedAdUnitId) -> placement.resolvedAdUnitId.trim()
-            cfg.environment.equals("TEST", ignoreCase = true) -> AdPlacementRegistry.testUnitFor(placement.adFormat)
+            com.example.BuildConfig.DEBUG && cfg.environment.equals("TEST", ignoreCase = true) ->
+                AdPlacementRegistry.testUnitFor(placement.adFormat)
             else -> return null
         }
 

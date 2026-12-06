@@ -131,22 +131,7 @@ class AdRewardManager private constructor(private val context: Context) {
             }
             val timeoutMs = snap.config.requestTimeoutMs.coerceAtLeast(10_000L)
 
-            val activeProvider = globalAdManager.resolveActiveProvider(resolved.format)
-            val act = globalAdManager.adMobManager.currentActivity()
-            if (activeProvider != null && activeProvider.providerId != "admob" && act != null) {
-                activeProvider.loadAndShowRewarded(
-                    activity = act,
-                    placementId = resolved.placementId,
-                    unitId = resolved.adUnitId,
-                    userId = uid,
-                    sessionId = sessionId,
-                    timeoutMs = timeoutMs,
-                    onShowing = onShowingCb,
-                    onRewardEarned = onRewardEarnedCb,
-                    onDismissWithoutReward = onDismissWithoutRewardCb,
-                    onFailed = onFailedCb,
-                )
-            } else if (resolved.format == com.example.ads.AdFormat.REWARDED_INTERSTITIAL) {
+            if (resolved.format == com.example.ads.AdFormat.REWARDED_INTERSTITIAL) {
                 globalAdManager.adMobManager.loadAndShowRewardedInterstitial(
                     placementId = resolved.placementId,
                     adUnitId = resolved.adUnitId,

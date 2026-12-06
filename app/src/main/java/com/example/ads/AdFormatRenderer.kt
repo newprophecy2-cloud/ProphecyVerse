@@ -98,27 +98,13 @@ private fun BannerAdSlot(
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
             factory = { ctx ->
-                val provider = globalAdManager.resolveActiveProvider(AdFormat.BANNER)
-                val act = globalAdManager.adMobManager.currentActivity()
-                if (provider != null && provider.providerId != "admob" && act != null) {
-                    provider.createBannerView(
-                        activity = act,
-                        placementId = placementId,
-                        unitId = adUnitId,
-                        onLoaded = { loaded = true },
-                        onImpression = {},
-                        onClicked = {},
-                        onFailed = { failed = true },
-                    ) ?: android.view.View(ctx)
-                } else {
-                    globalAdManager.adMobManager.createBannerAdView(
-                        context = ctx,
-                        placementId = placementId,
-                        adUnitId = adUnitId,
-                        onLoaded = { loaded = true },
-                        onFailed = { failed = true },
-                    ).also { adViewRef = it }
-                }
+                globalAdManager.adMobManager.createBannerAdView(
+                    context = ctx,
+                    placementId = placementId,
+                    adUnitId = adUnitId,
+                    onLoaded = { loaded = true },
+                    onFailed = { failed = true },
+                ).also { adViewRef = it }
             },
         )
     }
