@@ -49,7 +49,8 @@ android {
       // Keep normal/AI Studio release signing; CI may explicitly request an unsigned release APK
       // when authorized release-signing secrets are not configured.
       signingConfig = if (System.getenv("CI_UNSIGNED_RELEASE") == "true") null
-      else signingConfigs.getByName("release")
+      else if (!System.getenv("STORE_PASSWORD").isNullOrBlank()) signingConfigs.getByName("release")
+      else signingConfigs.getByName("debugConfig")
     }
     debug {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
@@ -125,6 +126,8 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation("com.google.android.gms:play-services-ads:23.6.0")
+  implementation("com.google.ads.mediation:applovin:13.0.1.0")
+  implementation("com.google.ads.mediation:unity:4.12.5.0")
   implementation("com.google.android.ump:user-messaging-platform:3.1.0")
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)

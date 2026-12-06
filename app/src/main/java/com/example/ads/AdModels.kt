@@ -139,6 +139,11 @@ data class RemoteAdConfigSnapshot(
     val userRules: Map<AdAccountTier, AdUserRule> = emptyMap(),
     val cooldown: AdServerCooldown? = null,
     val serverNowMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val country: String = "DEFAULT",
+    val countryRule: CountryRuleConfig? = null,
+    val routing: RoutingPolicyConfig = RoutingPolicyConfig(),
+    val enabledProviders: List<EnabledProviderConfig> = emptyList(),
     val fetchedAtMs: Long = 0L,
 )
 

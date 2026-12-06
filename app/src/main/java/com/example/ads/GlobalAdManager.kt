@@ -26,13 +26,33 @@ class GlobalAdManager private constructor(context: Context) {
         }
         if (event == AdEventType.LOADED || event == AdEventType.IMPRESSION) {
             fallbackManager.recordSuccess(placementId)
+            routingEngine.recordSuccess("admob")
         } else if (event == AdEventType.FAILED) {
             fallbackManager.recordFailure(placementId)
+            routingEngine.recordFailure("admob", errCode == "3", snapshot.value.routing)
         }
         scope.launch {
             configRepository.reportEvent(placementId, format, unitId, event, errCode, errMsg)
         }
     }
+
+    val routingEngine: AdRoutingEngine = AdRoutingEngine(
+        mapOf(
+            "admob" to AdMobProviderAdapter(adMobManager),
+            "applovin" to MediationAdapterDescriptor(
+                providerId = "applovin",
+                displayName = "AppLovin (AdMob Mediation)",
+                supportedFormats = setOf(AdFormat.BANNER, AdFormat.NATIVE, AdFormat.INTERSTITIAL, AdFormat.REWARDED),
+                adapterClassName = "com.google.ads.mediation.applovin.AppLovinMediationAdapter",
+            ),
+            "unity_ads" to MediationAdapterDescriptor(
+                providerId = "unity_ads",
+                displayName = "Unity Ads (AdMob Mediation)",
+                supportedFormats = setOf(AdFormat.BANNER, AdFormat.INTERSTITIAL, AdFormat.REWARDED),
+                adapterClassName = "com.google.ads.mediation.unity.UnityMediationAdapter",
+            ),
+        )
+    )
 
     fun initialize(activity: Activity) {
         adMobManager.registerActivity(activity)
@@ -75,6 +95,7 @@ class GlobalAdManager private constructor(context: Context) {
             ?: AdUserRule(AdAccountTier.GUEST)
         if (!frequencyController.canShow(resolved, snap.config, rule)) return null
         if (!fallbackManager.shouldAllowRetry(placementId, snap.config.retryMaxAttempts)) return null
+        if (routingEngine.resolveProviderChain(resolved.format, snap).isEmpty()) return null
         return resolved
     }
 

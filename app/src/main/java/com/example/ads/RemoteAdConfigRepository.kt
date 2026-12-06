@@ -178,6 +178,54 @@ class RemoteAdConfigRepository(context: Context) {
             )
         } else null
 
+        val country = json.optString("country", "DEFAULT")
+        val crObj = json.optJSONObject("countryRule")
+        val countryRule = if (crObj != null) {
+            val pArr = crObj.optJSONArray("providerPriority") ?: JSONArray()
+            val fArr = crObj.optJSONArray("enabledFormats") ?: JSONArray()
+            CountryRuleConfig(
+                countryCode = crObj.optString("countryCode", country),
+                countryName = crObj.optString("countryName", country),
+                enabled = crObj.optBoolean("enabled", true),
+                providerPriority = List(pArr.length()) { pArr.optString(it) }.filter { it.isNotBlank() },
+                enabledFormats = List(fArr.length()) { AdFormat.fromString(fArr.optString(it)) }.toSet(),
+                frequencyMultiplier = crObj.optDouble("frequencyMultiplier", 1.0),
+                dailyCap = crObj.optInt("dailyCap", 40),
+                fallbackEnabled = crObj.optBoolean("fallbackEnabled", true),
+            )
+        } else null
+
+        val rtObj = json.optJSONObject("routing")
+        val routing = if (rtObj != null) {
+            val pArr = rtObj.optJSONArray("providerPriority") ?: JSONArray()
+            RoutingPolicyConfig(
+                providerPriority = List(pArr.length()) { pArr.optString(it) }.filter { it.isNotBlank() }.ifEmpty { listOf("admob") },
+                timeoutMs = rtObj.optLong("timeoutMs", 8000L),
+                retryLimit = rtObj.optInt("retryLimit", 2),
+                cooldownSec = rtObj.optInt("cooldownSec", 60),
+                circuitBreakerThreshold = rtObj.optInt("circuitBreakerThreshold", 4),
+                circuitBreakerCooldownSec = rtObj.optInt("circuitBreakerCooldownSec", 120),
+            )
+        } else RoutingPolicyConfig()
+
+        val epArr = json.optJSONArray("enabledProviders") ?: JSONArray()
+        val enabledProviders = mutableListOf<EnabledProviderConfig>()
+        for (i in 0 until epArr.length()) {
+            val ep = epArr.optJSONObject(i) ?: continue
+            val fArr = ep.optJSONArray("supportedFormats") ?: JSONArray()
+            enabledProviders.add(
+                EnabledProviderConfig(
+                    platformId = ep.optString("platformId"),
+                    name = ep.optString("name"),
+                    integrationStatus = ep.optString("integrationStatus", "NOT_INTEGRATED"),
+                    enabled = ep.optBoolean("enabled", false),
+                    priority = ep.optInt("priority", 10),
+                    healthStatus = runCatching { ProviderHealth.valueOf(ep.optString("healthStatus", "HEALTHY")) }.getOrDefault(ProviderHealth.HEALTHY),
+                    supportedFormats = List(fArr.length()) { AdFormat.fromString(fArr.optString(it)) }.toSet(),
+                )
+            )
+        }
+
         return RemoteAdConfigSnapshot(
             version = json.optInt("version", cfg.configVersion),
             effectiveTier = AdAccountTier.fromString(json.optString("effectiveTier", "GUEST")),
@@ -187,6 +235,11 @@ class RemoteAdConfigRepository(context: Context) {
             userRules = rulesMap.ifEmpty { AdPlacementRegistry.defaultSnapshot().userRules },
             cooldown = cooldown,
             serverNowMs = serverNowMs,
+            expiresAtMs = json.optLong("expiresAtMs", 0L),
+            country = country,
+            countryRule = countryRule,
+            routing = routing,
+            enabledProviders = enabledProviders,
             fetchedAtMs = fetchedAtMs,
         )
     }
