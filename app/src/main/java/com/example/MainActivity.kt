@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
@@ -490,7 +491,12 @@ fun MainAppNav(
     }
 
     // Hide bottom bar on unified watch/player screen, legacy detail redirect, or PIP mode
-    val isPlayerOrDetail = currentRoute?.startsWith("player/") == true || currentRoute?.startsWith("detail/") == true
+    val isPlayerOrDetail = currentRoute?.startsWith("player/") == true ||
+        currentRoute?.startsWith("detail/") == true ||
+        currentRoute?.startsWith("original_detail/") == true ||
+        currentRoute?.startsWith("studio_profile/") == true ||
+        currentRoute?.startsWith("artist_profile/") == true ||
+        currentRoute?.startsWith("character_profile/") == true
     val shouldShowBottomBar = !isInPipMode && !isPlayerOrDetail
 
     Scaffold(
@@ -536,12 +542,100 @@ fun MainAppNav(
                 )
             }
 
+            composable(Screen.Originals.route) {
+                com.example.ui.screens.originals.OriginalsScreen(
+                    onOpenProduction = { prodId ->
+                        navController.navigate(Screen.OriginalDetail.createRoute(prodId))
+                    },
+                    onOpenStudio = { studioId ->
+                        navController.navigate(Screen.StudioProfile.createRoute(studioId))
+                    }
+                )
+            }
+
+            composable(
+                route = Screen.OriginalDetail.route,
+                arguments = listOf(navArgument("productionId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val prodId = backStackEntry.arguments?.getString("productionId") ?: ""
+                com.example.ui.screens.originals.OriginalDetailScreen(
+                    productionId = prodId,
+                    onBack = { navController.popBackStack() },
+                    onPlayEpisode = { pId, epId ->
+                        navController.navigate(Screen.Player.createRoute(pId, epId))
+                    },
+                    onOpenStudio = { sId ->
+                        navController.navigate(Screen.StudioProfile.createRoute(sId))
+                    },
+                    onOpenArtist = { aId ->
+                        navController.navigate(Screen.ArtistProfile.createRoute(aId))
+                    },
+                    onOpenCharacter = { cId ->
+                        navController.navigate(Screen.CharacterProfile.createRoute(cId))
+                    }
+                )
+            }
+
+            composable(
+                route = Screen.StudioProfile.route,
+                arguments = listOf(navArgument("studioId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val studioId = backStackEntry.arguments?.getString("studioId") ?: ""
+                com.example.ui.screens.originals.StudioProfileScreen(
+                    studioId = studioId,
+                    onBack = { navController.popBackStack() },
+                    onOpenProduction = { prodId ->
+                        navController.navigate(Screen.OriginalDetail.createRoute(prodId))
+                    }
+                )
+            }
+
+            composable(
+                route = Screen.ArtistProfile.route,
+                arguments = listOf(navArgument("artistId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val artistId = backStackEntry.arguments?.getString("artistId") ?: ""
+                com.example.ui.screens.originals.ArtistProfileScreen(
+                    artistId = artistId,
+                    onBack = { navController.popBackStack() },
+                    onOpenProduction = { prodId ->
+                        navController.navigate(Screen.OriginalDetail.createRoute(prodId))
+                    }
+                )
+            }
+
+            composable(
+                route = Screen.CharacterProfile.route,
+                arguments = listOf(navArgument("characterId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val charId = backStackEntry.arguments?.getString("characterId") ?: ""
+                com.example.ui.screens.originals.CharacterProfileScreen(
+                    characterId = charId,
+                    onBack = { navController.popBackStack() },
+                    onOpenArtist = { aId ->
+                        navController.navigate(Screen.ArtistProfile.createRoute(aId))
+                    }
+                )
+            }
+
             composable(Screen.Search.route) {
                 val searchViewModel: SearchViewModel = viewModel()
                 SearchScreen(
                     viewModel = searchViewModel,
                     onAnimeClick = { animeId ->
                         navigateToWatch(animeId)
+                    },
+                    onOpenOriginalProduction = { prodId ->
+                        navController.navigate(Screen.OriginalDetail.createRoute(prodId))
+                    },
+                    onOpenStudio = { studioId ->
+                        navController.navigate(Screen.StudioProfile.createRoute(studioId))
+                    },
+                    onOpenArtist = { artistId ->
+                        navController.navigate(Screen.ArtistProfile.createRoute(artistId))
+                    },
+                    onOpenCharacter = { charId ->
+                        navController.navigate(Screen.CharacterProfile.createRoute(charId))
                     }
                 )
             }
@@ -751,6 +845,7 @@ fun BottomNavBar(
 ) {
     val items = listOf(
         NavigationItem(Screen.Home.route, "Home", Icons.Default.Explore),
+        NavigationItem(Screen.Originals.route, "Originals", Icons.Default.Movie),
         NavigationItem(Screen.Search.route, "Search", Icons.Default.Search),
         NavigationItem(Screen.Downloads.route, "Downloads", Icons.Default.Download),
         NavigationItem(Screen.History.route, "History", Icons.Default.History),

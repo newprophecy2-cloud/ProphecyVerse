@@ -2,6 +2,7 @@ package com.example.ui.navigation
 
 sealed class Screen(val route: String, val title: String) {
     data object Home : Screen("home", "Discover")
+    data object Originals : Screen("originals", "Originals")
     data object Search : Screen("search", "Search")
     data object Library : Screen("library", "Library")
     data object History : Screen("history", "History")
@@ -14,6 +15,19 @@ sealed class Screen(val route: String, val title: String) {
     data object RedeemStore : Screen("redeem_store", "Redeem Store")
     data object DeviceManagement : Screen("device_management", "Devices")
     data object NpVipGallery : Screen("np_vip_gallery", "NP-VIP Gallery")
+
+    data object OriginalDetail : Screen("original_detail/{productionId}", "Original Detail") {
+        fun createRoute(productionId: String): String = "original_detail/${android.net.Uri.encode(productionId)}"
+    }
+    data object StudioProfile : Screen("studio_profile/{studioId}", "Studio") {
+        fun createRoute(studioId: String): String = "studio_profile/${android.net.Uri.encode(studioId)}"
+    }
+    data object ArtistProfile : Screen("artist_profile/{artistId}", "Voice Artist") {
+        fun createRoute(artistId: String): String = "artist_profile/${android.net.Uri.encode(artistId)}"
+    }
+    data object CharacterProfile : Screen("character_profile/{characterId}", "Character") {
+        fun createRoute(characterId: String): String = "character_profile/${android.net.Uri.encode(characterId)}"
+    }
 
     data object Detail : Screen("detail/{animeId}?seasonNumber={seasonNumber}", "Detail") {
         fun createRoute(animeId: String, seasonNumber: Int? = null): String =

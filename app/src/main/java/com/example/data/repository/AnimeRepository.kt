@@ -163,6 +163,7 @@ class AnimeRepository(
     private val providerPolicy: ProviderPriorityPolicy = ProviderPriorityPolicy()
 ) {
     private val animeDao: AnimeDao = database.animeDao()
+    internal val appContextOrNull: Context? get() = applicationContext
     private val v3Gateway = com.example.data.remote.V3BackendGateway(prophecyApi)
     private val episodeDao: EpisodeDao = database.episodeDao()
     private val searchDao: SearchDao = database.searchDao()

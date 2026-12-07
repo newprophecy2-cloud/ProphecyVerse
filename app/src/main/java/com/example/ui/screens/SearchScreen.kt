@@ -121,7 +121,11 @@ private fun clearRecentQueries(context: Context): List<String> {
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
-    onAnimeClick: (String) -> Unit
+    onAnimeClick: (String) -> Unit,
+    onOpenOriginalProduction: (String) -> Unit = {},
+    onOpenStudio: (String) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
+    onOpenCharacter: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -134,6 +138,19 @@ fun SearchScreen(
     val selectedGenre by viewModel.selectedGenre.collectAsStateWithLifecycle()
     val selectedFormat by viewModel.selectedFormat.collectAsStateWithLifecycle()
     val error by viewModel.error.collectAsStateWithLifecycle()
+
+    var originalsResult by remember { mutableStateOf<com.example.data.originals.OriginalSearchResult?>(null) }
+    androidx.compose.runtime.LaunchedEffect(query) {
+        val clean = query.trim()
+        if (clean.length >= 2) {
+            kotlinx.coroutines.delay(250)
+            com.example.data.originals.OriginalsRepository.search(context, clean).onSuccess {
+                originalsResult = it
+            }
+        } else {
+            originalsResult = null
+        }
+    }
 
     var recentQueries by remember { mutableStateOf(loadRecentQueries(context)) }
 
@@ -469,7 +486,10 @@ fun SearchScreen(
                 }
             }
 
-            if (results.isEmpty()) {
+            val hasOriginalsMatches = originalsResult?.let {
+                it.productions.isNotEmpty() || it.studios.isNotEmpty() || it.artists.isNotEmpty() || it.characters.isNotEmpty() || it.episodes.isNotEmpty()
+            } == true
+            if (results.isEmpty() && !hasOriginalsMatches) {
                 if (isSearching) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
@@ -502,6 +522,70 @@ fun SearchScreen(
                         .fillMaxSize()
                         .testTag("search_results_grid")
                 ) {
+                    val orig = originalsResult
+                    if (orig != null && (orig.productions.isNotEmpty() || orig.studios.isNotEmpty() || orig.artists.isNotEmpty() || orig.characters.isNotEmpty() || orig.episodes.isNotEmpty())) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Prophecy Verse Originals Matches",
+                                    color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                orig.productions.forEach { p ->
+                                    Surface(
+                                        color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenOriginalProduction(p.productionId) }
+                                    ) {
+                                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("${p.displayTitle} (${p.primaryDubLanguage})", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("Original", color = com.example.ui.theme.LocalAppThemePalette.current.brandBright, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                orig.studios.forEach { s ->
+                                    Surface(
+                                        color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenStudio(s.studioId) }
+                                    ) {
+                                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(s.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("Studio", color = com.example.ui.theme.LocalAppThemePalette.current.brandBright, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                orig.artists.forEach { a ->
+                                    Surface(
+                                        color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenArtist(a.artistId) }
+                                    ) {
+                                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(a.displayName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("Voice Artist", color = com.example.ui.theme.LocalAppThemePalette.current.brandBright, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                                orig.characters.forEach { c ->
+                                    Surface(
+                                        color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenCharacter(c.characterId) }
+                                    ) {
+                                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text("${c.name} · ${c.productionTitle}", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("Character", color = com.example.ui.theme.LocalAppThemePalette.current.brandBright, fontSize = 11.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     items(results, key = { it.id }) { anime ->
                         AnimeCard(
                             anime = anime,

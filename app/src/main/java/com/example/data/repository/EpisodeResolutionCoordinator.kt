@@ -197,6 +197,16 @@ suspend fun AnimeRepository.resolveVerifiedPlaybackForEpisode(
     if (targetAnimeId.isBlank() || episode.id.isBlank()) {
         return Result.failure(IllegalArgumentException("Episode identity is incomplete"))
     }
+    if (targetAnimeId.startsWith("oprod_") || episode.id.startsWith("oep_")) {
+        val ctx = appContextOrNull
+        if (ctx != null) {
+            return com.example.data.originals.OriginalsRepository.resolvePlayback(
+                context = ctx,
+                episodeId = episode.id,
+                preferredQualityOrSourceId = preferredSourceId
+            )
+        }
+    }
     val normPreferred = SourceIdentityValidator.normalizeId(preferredSourceId)
     val normProvider = SourceIdentityValidator.normalizeId(preferredProviderId)
     val key = buildString {
