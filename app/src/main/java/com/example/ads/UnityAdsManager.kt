@@ -9,6 +9,7 @@ import com.unity3d.ads.IUnityAdsInitializationListener
 import com.unity3d.ads.IUnityAdsLoadListener
 import com.unity3d.ads.IUnityAdsShowListener
 import com.unity3d.ads.UnityAds
+import com.unity3d.ads.UnityAdsLoadOptions
 import com.unity3d.ads.UnityAdsShowOptions
 import com.unity3d.ads.metadata.PlayerMetaData
 import com.unity3d.services.banners.BannerErrorInfo
@@ -221,7 +222,10 @@ class UnityAdsManager(
                 Log.i(TAG, "Loading Unity Rewarded placement=$cleanPlacement session=$adSessionId")
                 onEvent(placementId, AdFormat.REWARDED, cleanPlacement, AdEventType.REQUEST, null, null)
 
-                UnityAds.load(cleanPlacement, object : IUnityAdsLoadListener {
+                val loadOptions = UnityAdsLoadOptions().apply {
+                    setObjectId(adSessionId)
+                }
+                UnityAds.load(cleanPlacement, loadOptions, object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(loadedPlacement: String) {
                         cancelTimeout()
                         if (finished.get()) return
@@ -330,7 +334,10 @@ class UnityAdsManager(
             }
             mainHandler.post {
                 onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.REQUEST, null, null)
-                UnityAds.load(cleanPlacement, object : IUnityAdsLoadListener {
+                val loadOptions = UnityAdsLoadOptions().apply {
+                    setObjectId(adSessionId)
+                }
+                UnityAds.load(cleanPlacement, loadOptions, object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(loadedPlacement: String) {
                         onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.LOADED, null, "UnityAds")
                         val active = currentActivityRef?.get() ?: return
