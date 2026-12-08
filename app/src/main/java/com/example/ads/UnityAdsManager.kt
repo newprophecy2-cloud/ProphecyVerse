@@ -334,10 +334,7 @@ class UnityAdsManager(
             }
             mainHandler.post {
                 onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.REQUEST, null, null)
-                val loadOptions = UnityAdsLoadOptions().apply {
-                    setObjectId(adSessionId)
-                }
-                UnityAds.load(cleanPlacement, loadOptions, object : IUnityAdsLoadListener {
+                UnityAds.load(cleanPlacement, UnityAdsLoadOptions(), object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(loadedPlacement: String) {
                         onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.LOADED, null, "UnityAds")
                         val active = currentActivityRef?.get() ?: return
