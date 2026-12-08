@@ -27,10 +27,7 @@
             android:name="prophecy_verse_backend"
             android:value="cloudflare" />
 
-        <!-- Google Mobile Ads Permanent Production App ID (Ad Unit IDs & placements fetched dynamically from Worker) -->
-        <meta-data
-            android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-2255235071769406~5749029311" />
+
 
         <receiver
             android:name=".data.notice.LocalNoticeReceiver"

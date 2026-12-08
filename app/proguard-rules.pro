@@ -31,4 +31,5 @@
 }
 -keep class org.videolan.libvlc.** { *; }
 -keep class com.example.ads.** { *; }
--keep class com.google.android.gms.ads.** { *; }
+-keep class com.unity3d.mediation.** { *; }
+-keep class com.ironsource.mediationsdk.** { *; }

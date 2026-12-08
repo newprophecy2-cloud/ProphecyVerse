@@ -64,6 +64,20 @@ class RemoteAdConfigRepository(context: Context) {
         }
     }
 
+    suspend fun createRewardSession(
+        placementId: String,
+        adUnitId: String,
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = JSONObject().apply {
+                put("placementId", placementId)
+                put("adUnitId", adUnitId)
+            }
+            val resp = CloudflareApiClient.post(appContext, "/v1/ads/reward/session", body, authenticated = true)
+            if (resp.optBoolean("ok", false)) resp.optString("adSessionId").takeIf { it.isNotBlank() } else null
+        }.getOrNull()
+    }
+
     suspend fun verifyRewardCompletion(
         adSessionId: String,
         placementId: String,
@@ -91,10 +105,11 @@ class RemoteAdConfigRepository(context: Context) {
     private fun parseSnapshot(json: JSONObject, fetchedAtMs: Long): RemoteAdConfigSnapshot {
         val cfgObj = json.optJSONObject("config") ?: JSONObject()
         val cfg = AdGlobalConfig(
-            appId = cfgObj.optString("appId", "ca-app-pub-3940256099942544~3347511713"),
+            provider = cfgObj.optString("provider", "LEVELPLAY"),
+            appId = cfgObj.optString("appId", ""),
             globalEnabled = cfgObj.optBoolean("globalEnabled", true),
             emergencyKillSwitch = cfgObj.optBoolean("emergencyKillSwitch", false),
-            environment = cfgObj.optString("environment", "TEST"),
+            environment = cfgObj.optString("environment", "PROD"),
             configVersion = cfgObj.optInt("configVersion", json.optInt("version", 1)),
             consentRequired = cfgObj.optBoolean("consentRequired", true),
             preloadEnabled = cfgObj.optBoolean("preloadEnabled", true),
@@ -127,7 +142,7 @@ class RemoteAdConfigRepository(context: Context) {
                 supported.add(AdFormat.fromString(suppArr.optString(j)))
             }
             val fmt = AdFormat.fromString(p.optString("adFormat"))
-            val unitId = p.optString("resolvedAdUnitId").ifBlank { AdPlacementRegistry.testUnitFor(fmt) }
+            val unitId = p.optString("resolvedAdUnitId", "").trim()
             placementsMap[id] = AdPlacementConfig(
                 placementId = id,
                 screenName = p.optString("screenName", id),

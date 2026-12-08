@@ -17,39 +17,25 @@ object AdPlacementRegistry {
     const val GALLERY = "gallery"
     const val COMMENTS = "comments"
 
-    const val TEST_BANNER_UNIT = "ca-app-pub-3940256099942544/6300978111"
-    const val TEST_NATIVE_UNIT = "ca-app-pub-3940256099942544/2247696110"
-    const val TEST_INTERSTITIAL_UNIT = "ca-app-pub-3940256099942544/1033173712"
-    const val TEST_REWARDED_UNIT = "ca-app-pub-3940256099942544/5224354917"
-    const val TEST_REWARDED_INTERSTITIAL_UNIT = "ca-app-pub-3940256099942544/5354046379"
-    const val TEST_APP_OPEN_UNIT = "ca-app-pub-3940256099942544/9257395921"
-
-    fun testUnitFor(format: AdFormat): String = when (format) {
-        AdFormat.BANNER -> TEST_BANNER_UNIT
-        AdFormat.NATIVE -> TEST_NATIVE_UNIT
-        AdFormat.INTERSTITIAL -> TEST_INTERSTITIAL_UNIT
-        AdFormat.REWARDED -> TEST_REWARDED_UNIT
-        AdFormat.REWARDED_INTERSTITIAL -> TEST_REWARDED_INTERSTITIAL_UNIT
-        AdFormat.APP_OPEN -> TEST_APP_OPEN_UNIT
-    }
+    fun testUnitFor(format: AdFormat): String = ""
 
     fun defaultSnapshot(): RemoteAdConfigSnapshot {
         val placements = listOf(
-            AdPlacementConfig(APP_OPENING, "App Opening", true, AdFormat.APP_OPEN, listOf(AdFormat.APP_OPEN), TEST_APP_OPEN_UNIT, "APP_LAUNCH", 3, 120),
-            AdPlacementConfig(HOME, "Home", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "FEED_INLINE", 20, 0, 2),
-            AdPlacementConfig(DISCOVERY, "Discovery", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "FEED_INLINE", 20, 0, 2),
-            AdPlacementConfig(SEARCH, "Search", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "INLINE_BOTTOM", 20, 0, 4),
-            AdPlacementConfig(ANIME_DETAILS, "Anime Details", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "BELOW_ACTIONS"),
-            AdPlacementConfig(MOVIE_DETAILS, "Movie Details", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "BELOW_ACTIONS"),
-            AdPlacementConfig(SERIES_DETAILS, "Series Details", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "BELOW_ACTIONS"),
-            AdPlacementConfig(EPISODE_LIST, "Episode List", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE), TEST_NATIVE_UNIT, "LIST_INLINE", 15, 0, 6),
-            AdPlacementConfig(VIDEO_PLAYER, "Video Player", false, AdFormat.BANNER, listOf(AdFormat.BANNER), TEST_BANNER_UNIT, "BELOW_PLAYER", 10, 60),
-            AdPlacementConfig(DOWNLOADS, "Downloads", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "BOTTOM"),
-            AdPlacementConfig(PROFILE, "Profile", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "FOOTER"),
-            AdPlacementConfig(ADS_EARN, "Ads Earn", true, AdFormat.REWARDED, listOf(AdFormat.REWARDED, AdFormat.REWARDED_INTERSTITIAL), TEST_REWARDED_UNIT, "ACTION_BUTTON", 10, 60),
-            AdPlacementConfig(PREMIUM, "Premium", true, AdFormat.BANNER, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_BANNER_UNIT, "BOTTOM"),
-            AdPlacementConfig(GALLERY, "Gallery", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE, AdFormat.BANNER), TEST_NATIVE_UNIT, "FEED_INLINE", 10, 0, 4),
-            AdPlacementConfig(COMMENTS, "Comments", true, AdFormat.NATIVE, listOf(AdFormat.NATIVE), TEST_NATIVE_UNIT, "COMMENTS_TOP", 15, 0, 5),
+            AdPlacementConfig(APP_OPENING, "App Opening", false, AdFormat.APP_OPEN, listOf(AdFormat.APP_OPEN), "", "APP_LAUNCH", 3, 120),
+            AdPlacementConfig(HOME, "Home", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "FEED_INLINE", 20, 0, 2),
+            AdPlacementConfig(DISCOVERY, "Discovery", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "FEED_INLINE", 20, 0, 2),
+            AdPlacementConfig(SEARCH, "Search", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "INLINE_BOTTOM", 20, 0, 4),
+            AdPlacementConfig(ANIME_DETAILS, "Anime Details", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BELOW_ACTIONS"),
+            AdPlacementConfig(MOVIE_DETAILS, "Movie Details", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BELOW_ACTIONS"),
+            AdPlacementConfig(SERIES_DETAILS, "Series Details", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BELOW_ACTIONS"),
+            AdPlacementConfig(EPISODE_LIST, "Episode List", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "LIST_INLINE", 15, 0, 6),
+            AdPlacementConfig(VIDEO_PLAYER, "Video Player", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BELOW_PLAYER", 10, 60),
+            AdPlacementConfig(DOWNLOADS, "Downloads", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BOTTOM"),
+            AdPlacementConfig(PROFILE, "Profile", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "FOOTER"),
+            AdPlacementConfig(ADS_EARN, "Ads Earn", true, AdFormat.REWARDED, listOf(AdFormat.REWARDED, AdFormat.REWARDED_INTERSTITIAL), "", "ACTION_BUTTON", 10, 60),
+            AdPlacementConfig(PREMIUM, "Premium", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BOTTOM"),
+            AdPlacementConfig(GALLERY, "Gallery", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "FEED_INLINE", 10, 0, 4),
+            AdPlacementConfig(COMMENTS, "Comments", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "COMMENTS_TOP", 15, 0, 5),
         ).associateBy { it.placementId }
 
         val rules = mapOf(

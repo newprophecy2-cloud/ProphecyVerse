@@ -48,14 +48,15 @@ enum class AdEventType {
 }
 
 data class AdGlobalConfig(
-    val appId: String = "ca-app-pub-3940256099942544~3347511713",
+    val provider: String = "LEVELPLAY",
+    val appId: String = "",
     val globalEnabled: Boolean = true,
     val emergencyKillSwitch: Boolean = false,
-    val environment: String = "TEST",
+    val environment: String = "PROD",
     val configVersion: Int = 1,
     val consentRequired: Boolean = true,
     val preloadEnabled: Boolean = true,
-    val requestTimeoutMs: Long = 8000L,
+    val requestTimeoutMs: Long = 10000L,
     val retryMaxAttempts: Int = 2,
     val interstitialMinIntervalSec: Int = 90,
     val appOpenMinIntervalSec: Int = 120,

@@ -77,9 +77,19 @@ class AdRewardManager private constructor(private val context: Context) {
                 return@launch
             }
 
-            val sessionId = "ad_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            val appKey = snap.config.appId.trim()
+            if (!com.example.ads.AdConfigurationValidator.isValidAppId(appKey)) {
+                _state.value = AdLifecycleState.Failed("Unity LevelPlay App Key is not configured.")
+                return@launch
+            }
+
+            val sessionId = globalAdManager.configRepository.createRewardSession(
+                placementId = resolved.placementId,
+                adUnitId = resolved.adUnitId,
+            ) ?: "ad_${UUID.randomUUID().toString().replace("-", "").take(16)}"
             val uid = context.getSharedPreferences("pv_cf_auth_prefs", Context.MODE_PRIVATE)
                 .getString("uid", null)?.takeIf { it.isNotBlank() }
+            val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
 
             val onShowingCb: () -> Unit = { _state.value = AdLifecycleState.Showing(0) }
             val onRewardEarnedCb: (Int) -> Unit = { rewardAmount ->
@@ -98,6 +108,7 @@ class AdRewardManager private constructor(private val context: Context) {
                         }.getOrNull()
 
                         if (verifyJson != null && verifyJson.optBoolean("ok", false)) {
+                            globalAdManager.levelPlayManager.updateStatus(com.example.ads.LevelPlaySdkStatus.VERIFIED)
                             val pts = verifyJson.optLong("pointsAwarded", 0L)
                             val msg = verifyJson.optString("message", "Earned +$pts PV Coins!")
                             val cdObj = verifyJson.optJSONObject("cooldown")
@@ -109,6 +120,7 @@ class AdRewardManager private constructor(private val context: Context) {
                             _state.value = AdLifecycleState.Success(message = msg, pointsAwarded = pts)
                         } else {
                             creditedSessions.remove(sessionId)
+                            globalAdManager.levelPlayManager.updateStatus(com.example.ads.LevelPlaySdkStatus.FAILED)
                             val cdObj = verifyJson?.optJSONObject("cooldown")
                             if (cdObj != null) {
                                 membershipRepo.syncAdCooldown(
@@ -131,31 +143,19 @@ class AdRewardManager private constructor(private val context: Context) {
             }
             val timeoutMs = snap.config.requestTimeoutMs.coerceAtLeast(10_000L)
 
-            if (resolved.format == com.example.ads.AdFormat.REWARDED_INTERSTITIAL) {
-                globalAdManager.adMobManager.loadAndShowRewardedInterstitial(
-                    placementId = resolved.placementId,
-                    adUnitId = resolved.adUnitId,
-                    userId = uid,
-                    adSessionId = sessionId,
-                    timeoutMs = timeoutMs,
-                    onShowing = onShowingCb,
-                    onRewardEarned = onRewardEarnedCb,
-                    onDismissWithoutReward = onDismissWithoutRewardCb,
-                    onFailed = onFailedCb,
-                )
-            } else {
-                globalAdManager.adMobManager.loadAndShowRewarded(
-                    placementId = resolved.placementId,
-                    adUnitId = resolved.adUnitId,
-                    userId = uid,
-                    adSessionId = sessionId,
-                    timeoutMs = timeoutMs,
-                    onShowing = onShowingCb,
-                    onRewardEarned = onRewardEarnedCb,
-                    onDismissWithoutReward = onDismissWithoutRewardCb,
-                    onFailed = onFailedCb,
-                )
-            }
+            globalAdManager.levelPlayManager.loadAndShowRewarded(
+                appKey = appKey,
+                placementId = resolved.placementId,
+                adUnitId = resolved.adUnitId,
+                userId = uid,
+                adSessionId = sessionId,
+                testMode = isTest,
+                timeoutMs = timeoutMs,
+                onShowing = onShowingCb,
+                onRewardEarned = onRewardEarnedCb,
+                onDismissWithoutReward = onDismissWithoutRewardCb,
+                onFailed = onFailedCb,
+            )
         }
     }
 

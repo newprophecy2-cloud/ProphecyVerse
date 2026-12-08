@@ -1,12 +1,12 @@
 package com.example.ads
 
 object AdConfigurationValidator {
-    private val APP_ID_REGEX = Regex("^ca-app-pub-\\d{16}~\\d{10}$")
-    private val UNIT_ID_REGEX = Regex("^ca-app-pub-\\d{16}/\\d{10}$")
+    private val APP_KEY_REGEX = Regex("^[a-zA-Z0-9_-]{6,32}$")
+    private val UNIT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{6,32}$")
 
     fun isValidAppId(appId: String?): Boolean {
         if (appId.isNullOrBlank()) return false
-        return APP_ID_REGEX.matches(appId.trim())
+        return APP_KEY_REGEX.matches(appId.trim())
     }
 
     fun isValidAdUnitId(adUnitId: String?): Boolean {

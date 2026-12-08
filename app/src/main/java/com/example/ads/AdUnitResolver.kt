@@ -25,11 +25,10 @@ class AdUnitResolver {
             }
         }
 
-        val unitId = when {
-            AdConfigurationValidator.isValidAdUnitId(placement.resolvedAdUnitId) -> placement.resolvedAdUnitId.trim()
-            com.example.BuildConfig.DEBUG && cfg.environment.equals("TEST", ignoreCase = true) ->
-                AdPlacementRegistry.testUnitFor(placement.adFormat)
-            else -> return null
+        val unitId = if (AdConfigurationValidator.isValidAdUnitId(placement.resolvedAdUnitId)) {
+            placement.resolvedAdUnitId.trim()
+        } else {
+            return null
         }
 
         return ResolvedAdRequest(
