@@ -222,7 +222,7 @@ class MainActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             com.example.data.d1.D1CachePolicy.refreshFromServer(applicationContext)
-            com.example.data.notice.CloudflarePushWorker.schedule(applicationContext)
+            com.example.data.notice.FcmTokenManager.syncCurrentToken(applicationContext)
             NoticeManager.getInstance(applicationContext).checkAndPrepareNotice(forceShow = false)
             com.example.data.firebase.AuthManager.getInstance(applicationContext).ensureGuestSignIn()
             com.example.data.firebase.AppAnalytics.getInstance(applicationContext).logEvent("app_open")

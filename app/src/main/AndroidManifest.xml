@@ -36,10 +36,17 @@
             android:name=".data.notice.LocalNoticeReceiver"
             android:exported="false" />
 
-        <receiver
-            android:name=".data.notice.CloudflarePushAlarmReceiver"
-            android:enabled="true"
-            android:exported="false" />
+        <service
+            android:name=".data.notice.ProphecyFcmService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="prophecy_verse_notifications" />
 
         <receiver
             android:name=".data.notice.NoticeBootReceiver"

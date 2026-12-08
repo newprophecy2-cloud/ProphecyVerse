@@ -158,7 +158,7 @@ class NoticeBootReceiver : BroadcastReceiver() {
         val action = intent?.action
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             LocalNotificationScheduler.rescheduleFromStored(context)
-            CloudflarePushWorker.schedule(context)
+            FcmTokenManager.syncCurrentToken(context)
         }
     }
 }

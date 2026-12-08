@@ -342,6 +342,7 @@ object CloudflareApiClient {
     }
 
     suspend fun revokeServerSession(context: Context): Boolean = withContext(Dispatchers.IO) {
+        com.example.data.notice.FcmTokenManager.unregisterOnLogout(context)
         val token = getToken(context) ?: return@withContext false
         val req = Request.Builder()
             .url("$BASE_URL/v1/auth/logout")

@@ -91,7 +91,6 @@ class NoticeManager private constructor(private val context: Context) {
     suspend fun checkAndPrepareNotice(forceShow: Boolean = false) = withContext(Dispatchers.IO) {
         _detectedCountry.value = resolveCountryCode()
         startNoticeListener(force = forceShow)
-        checkPendingPushNotifications(context)
         if (forceShow) _isNoticeVisible.value = true
     }
 
@@ -166,6 +165,94 @@ class NoticeManager private constructor(private val context: Context) {
                     isLoading = false,
                     errorMessage = "Unable to load notices. Retry later."
                 )
+            }
+        }
+    }
+
+    fun displayFcmNotification(
+        ctx: Context,
+        notificationId: String,
+        title: String,
+        body: String,
+        imageUrl: String?,
+        deepLink: String?,
+        category: String = "general_announcement"
+    ) {
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                val hasNotifPermission = if (Build.VERSION.SDK_INT >= 33) {
+                    androidx.core.content.ContextCompat.checkSelfPermission(
+                        ctx,
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                } else true
+
+                if (!hasNotifPermission) return@runCatching
+
+                val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    nm.createNotificationChannel(
+                        NotificationChannel(
+                            "prophecy_verse_notifications",
+                            "Prophecy Verse Push",
+                            NotificationManager.IMPORTANCE_HIGH
+                        ).apply {
+                            enableVibration(true)
+                            description = "Prophecy Verse announcements, releases, and updates"
+                        }
+                    )
+                }
+
+                val intent = Intent(ctx, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    if (!deepLink.isNullOrBlank()) {
+                        putExtra("pv_destination", deepLink)
+                        putExtra("pv_action_url", deepLink)
+                    }
+                    putExtra("pv_notification_id", notificationId)
+                    putExtra("pv_category", category)
+                }
+                val notifId = notificationId.hashCode()
+                val pi = PendingIntent.getActivity(
+                    ctx,
+                    notifId,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val builder = NotificationCompat.Builder(ctx, "prophecy_verse_notifications")
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setDefaults(NotificationCompat.DEFAULT_ALL)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+                    .setAutoCancel(true)
+                    .setContentIntent(pi)
+
+                val bitmap = imageUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                    ?.let { fetchNotificationBitmap(it) }
+                if (bitmap != null) {
+                    builder.setLargeIcon(bitmap)
+                    builder.setStyle(
+                        NotificationCompat.BigPictureStyle()
+                            .bigPicture(bitmap)
+                            .setBigContentTitle(title)
+                            .setSummaryText(body)
+                    )
+                } else {
+                    builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+                }
+
+                nm.notify(notifId, builder.build())
+
+                runCatching {
+                    val ackBody = JSONObject().apply { put("notificationId", notificationId) }
+                    CloudflareApiClient.post(ctx, "/v1/fcm/ack", ackBody, authenticated = false)
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "Failed to display FCM notification", e)
             }
         }
     }

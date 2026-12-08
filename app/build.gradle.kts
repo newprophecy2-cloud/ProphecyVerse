@@ -3,6 +3,7 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
+  alias(libs.plugins.google.services)
 }
 
 android {
@@ -127,6 +128,8 @@ dependencies {
   implementation(libs.okhttp)
   implementation("com.google.android.gms:play-services-ads:23.6.0")
   implementation("com.google.android.ump:user-messaging-platform:3.1.0")
+  implementation(platform(libs.firebase.bom))
+  implementation(libs.firebase.messaging)
   // implementation(libs.play.services.location)
   implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
