@@ -222,10 +222,7 @@ class UnityAdsManager(
                 Log.i(TAG, "Loading Unity Rewarded placement=$cleanPlacement session=$adSessionId")
                 onEvent(placementId, AdFormat.REWARDED, cleanPlacement, AdEventType.REQUEST, null, null)
 
-                val loadOptions = UnityAdsLoadOptions().apply {
-                    setObjectId(adSessionId)
-                }
-                UnityAds.load(cleanPlacement, loadOptions, object : IUnityAdsLoadListener {
+                UnityAds.load(cleanPlacement, object : IUnityAdsLoadListener {
                     override fun onUnityAdsAdLoaded(loadedPlacement: String) {
                         cancelTimeout()
                         if (finished.get()) return
@@ -242,10 +239,7 @@ class UnityAdsManager(
                             return
                         }
 
-                        val showOptions = UnityAdsShowOptions().apply {
-                            setObjectId(adSessionId)
-                        }
-                        UnityAds.show(active, cleanPlacement, showOptions, object : IUnityAdsShowListener {
+                        UnityAds.show(active, cleanPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
                             override fun onUnityAdsShowFailure(
                                 showPlacement: String,
                                 error: UnityAds.UnityAdsShowError,
