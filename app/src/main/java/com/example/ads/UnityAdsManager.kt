@@ -125,8 +125,8 @@ class UnityAdsManager(
 
             isSdkInitializing = true
             _sdkStatus.value = UnityAdsSdkStatus.INITIALIZING
-            Log.i(TAG, "Initializing Standalone Unity Ads SDK v${UnityAds.getVersion()} (gameIdLen=${cleanGameId.length}, testMode=$testMode)")
-            UnityAds.setDebugMode(testMode)
+            Log.i(TAG, "Initializing Standalone Unity Ads SDK v${UnityAds.version} (gameIdLen=${cleanGameId.length}, testMode=$testMode)")
+            UnityAds.debugMode = testMode
 
             UnityAds.initialize(appContext, cleanGameId, testMode, object : IUnityAdsInitializationListener {
                 override fun onInitializationComplete() {
@@ -135,7 +135,7 @@ class UnityAdsManager(
                         isSdkInitialized = true
                         initializedGameId = cleanGameId
                         _sdkStatus.value = if (isTestMode) UnityAdsSdkStatus.TEST_MODE else UnityAdsSdkStatus.READY
-                        Log.i(TAG, "Unity Ads SDK initialized successfully (version=${UnityAds.getVersion()})")
+                        Log.i(TAG, "Unity Ads SDK initialized successfully (version=${UnityAds.version})")
                         val callbacks = pendingInitCallbacks.toList()
                         pendingInitCallbacks.clear()
                         callbacks.forEach { it(true, null) }
