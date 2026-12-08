@@ -3,7 +3,7 @@ package com.example.ads
 import android.app.Activity
 
 /**
- * Privacy & consent state holder for Unity LevelPlay SDK initialization.
+ * Privacy & consent state holder for Standalone Unity Ads SDK initialization.
  */
 class AdConsentManager {
     @Volatile

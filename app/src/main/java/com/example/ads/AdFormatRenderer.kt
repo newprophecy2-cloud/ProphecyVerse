@@ -1,5 +1,6 @@
 package com.example.ads
 
+import android.app.Activity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -15,7 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.unity3d.mediation.banner.LevelPlayBannerAdView
+import com.unity3d.services.banners.BannerView
 
 @Composable
 fun AdPlacementSlot(
@@ -23,6 +24,7 @@ fun AdPlacementSlot(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val activity = context as? Activity ?: return
     val globalAdManager = remember(context) { GlobalAdManager.getInstance(context) }
     val snapshot by globalAdManager.snapshot.collectAsStateWithLifecycle()
 
@@ -30,14 +32,17 @@ fun AdPlacementSlot(
         globalAdManager.resolveForPlacement(placementId)
     } ?: return
 
-    val appKey = snapshot.config.appId.trim()
-    if (!AdConfigurationValidator.isValidAppId(appKey)) return
+    val gameId = snapshot.config.appId.trim().ifBlank { snapshot.unityAds.gameId.trim() }
+    if (!AdConfigurationValidator.isValidAppId(gameId)) return
+    val isTest = snapshot.config.environment.equals("TEST", ignoreCase = true)
 
     when (resolved.format) {
         AdFormat.BANNER -> BannerAdSlot(
-            appKey = appKey,
+            activity = activity,
+            gameId = gameId,
             placementId = resolved.placementId,
-            adUnitId = resolved.adUnitId,
+            unityPlacementId = resolved.adUnitId,
+            testMode = isTest,
             globalAdManager = globalAdManager,
             modifier = modifier,
         )
@@ -45,21 +50,23 @@ fun AdPlacementSlot(
     }
 }
 
+@Suppress("DEPRECATION")
 @Composable
 private fun BannerAdSlot(
-    appKey: String,
+    activity: Activity,
+    gameId: String,
     placementId: String,
-    adUnitId: String,
+    unityPlacementId: String,
+    testMode: Boolean,
     globalAdManager: GlobalAdManager,
     modifier: Modifier = Modifier,
 ) {
-    var failed by remember(placementId, adUnitId) { mutableStateOf(false) }
-    var loaded by remember(placementId, adUnitId) { mutableStateOf(false) }
+    var failed by remember(placementId, unityPlacementId) { mutableStateOf(false) }
     if (failed) return
 
-    var adViewRef by remember(placementId, adUnitId) { mutableStateOf<LevelPlayBannerAdView?>(null) }
+    var adViewRef by remember(placementId, unityPlacementId) { mutableStateOf<BannerView?>(null) }
 
-    DisposableEffect(placementId, adUnitId) {
+    DisposableEffect(placementId, unityPlacementId) {
         onDispose {
             adViewRef?.destroy()
             adViewRef = null
@@ -74,13 +81,14 @@ private fun BannerAdSlot(
     ) {
         AndroidView(
             modifier = Modifier.fillMaxWidth(),
-            factory = { ctx ->
-                globalAdManager.levelPlayManager.createBannerAdView(
-                    context = ctx,
-                    appKey = appKey,
+            factory = {
+                globalAdManager.unityAdsManager.createBannerAdView(
+                    activity = activity,
+                    gameId = gameId,
                     placementId = placementId,
-                    adUnitId = adUnitId,
-                    onLoaded = { loaded = true },
+                    unityPlacementId = unityPlacementId,
+                    testMode = testMode,
+                    onLoaded = {},
                     onFailed = { failed = true },
                 ).also { adViewRef = it }
             },

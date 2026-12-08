@@ -20,7 +20,7 @@ class GlobalAdManager private constructor(context: Context) {
     private val consentManager = AdConsentManager()
     private val fallbackManager = AdFallbackManager()
 
-    val levelPlayManager = LevelPlayAdManager(appContext) { placementId, format, unitId, event, errCode, errMsg ->
+    val unityAdsManager = UnityAdsManager(appContext) { placementId, format, unitId, event, errCode, errMsg ->
         if (event == AdEventType.IMPRESSION) {
             frequencyController.recordShown(placementId, format)
         }
@@ -34,46 +34,41 @@ class GlobalAdManager private constructor(context: Context) {
         }
     }
 
-    val sdkStatus: StateFlow<LevelPlaySdkStatus> = levelPlayManager.sdkStatus
+    val sdkStatus: StateFlow<UnityAdsSdkStatus> = unityAdsManager.sdkStatus
 
     fun initialize(activity: Activity) {
-        levelPlayManager.registerActivity(activity)
-        val userId = appContext.getSharedPreferences("pv_cf_auth_prefs", Context.MODE_PRIVATE)
-            .getString("uid", null)?.takeIf { it.isNotBlank() }
-
+        unityAdsManager.registerActivity(activity)
         scope.launch {
             val snap = configRepository.refresh(force = true)
             consentManager.gatherConsent(activity, snap.config.consentRequired) {
-                val appKey = snap.config.appId.trim()
+                val gameId = snap.config.appId.trim().ifBlank { snap.unityAds.gameId.trim() }
                 val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
-                if (snap.config.globalEnabled && !snap.config.emergencyKillSwitch && AdConfigurationValidator.isValidAppId(appKey)) {
-                    levelPlayManager.initializeSdk(appKey = appKey, userId = userId, testMode = isTest)
+                if (snap.config.globalEnabled && !snap.config.emergencyKillSwitch && AdConfigurationValidator.isValidAppId(gameId)) {
+                    unityAdsManager.initializeSdk(gameId = gameId, testMode = isTest)
                 } else {
-                    levelPlayManager.updateStatus(LevelPlaySdkStatus.NOT_CONFIGURED)
+                    unityAdsManager.updateStatus(UnityAdsSdkStatus.NOT_CONFIGURED)
                 }
             }
         }
     }
 
     fun refreshConfig(force: Boolean = true) {
-        val userId = appContext.getSharedPreferences("pv_cf_auth_prefs", Context.MODE_PRIVATE)
-            .getString("uid", null)?.takeIf { it.isNotBlank() }
         scope.launch {
             val snap = configRepository.refresh(force = force)
-            val appKey = snap.config.appId.trim()
+            val gameId = snap.config.appId.trim().ifBlank { snap.unityAds.gameId.trim() }
             val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
-            if (snap.config.globalEnabled && !snap.config.emergencyKillSwitch && AdConfigurationValidator.isValidAppId(appKey)) {
-                levelPlayManager.initializeSdk(appKey = appKey, userId = userId, testMode = isTest)
+            if (snap.config.globalEnabled && !snap.config.emergencyKillSwitch && AdConfigurationValidator.isValidAppId(gameId)) {
+                unityAdsManager.initializeSdk(gameId = gameId, testMode = isTest)
             }
         }
     }
 
     fun onActivityResumed(activity: Activity, isPlayerActive: Boolean) {
-        levelPlayManager.registerActivity(activity)
+        unityAdsManager.registerActivity(activity)
     }
 
     fun onActivityDestroyed(activity: Activity) {
-        levelPlayManager.unregisterActivity(activity)
+        unityAdsManager.unregisterActivity(activity)
     }
 
     fun resolveForPlacement(placementId: String, overrideTier: AdAccountTier? = null): ResolvedAdRequest? {

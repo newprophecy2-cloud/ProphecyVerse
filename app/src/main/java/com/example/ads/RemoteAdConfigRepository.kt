@@ -105,7 +105,7 @@ class RemoteAdConfigRepository(context: Context) {
     private fun parseSnapshot(json: JSONObject, fetchedAtMs: Long): RemoteAdConfigSnapshot {
         val cfgObj = json.optJSONObject("config") ?: JSONObject()
         val cfg = AdGlobalConfig(
-            provider = cfgObj.optString("provider", "LEVELPLAY"),
+            provider = cfgObj.optString("provider", "UNITY_ADS"),
             appId = cfgObj.optString("appId", ""),
             globalEnabled = cfgObj.optBoolean("globalEnabled", true),
             emergencyKillSwitch = cfgObj.optBoolean("emergencyKillSwitch", false),

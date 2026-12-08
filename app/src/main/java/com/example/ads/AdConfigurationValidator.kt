@@ -1,17 +1,17 @@
 package com.example.ads
 
 object AdConfigurationValidator {
-    private val APP_KEY_REGEX = Regex("^[a-zA-Z0-9_-]{6,32}$")
-    private val UNIT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{6,32}$")
+    private val GAME_ID_REGEX = Regex("^\\d{5,15}$")
+    private val PLACEMENT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{3,64}$")
 
     fun isValidAppId(appId: String?): Boolean {
         if (appId.isNullOrBlank()) return false
-        return APP_KEY_REGEX.matches(appId.trim())
+        return GAME_ID_REGEX.matches(appId.trim())
     }
 
     fun isValidAdUnitId(adUnitId: String?): Boolean {
         if (adUnitId.isNullOrBlank()) return false
-        return UNIT_ID_REGEX.matches(adUnitId.trim())
+        return PLACEMENT_ID_REGEX.matches(adUnitId.trim())
     }
 
     fun isFormatSupported(placement: AdPlacementConfig): Boolean {

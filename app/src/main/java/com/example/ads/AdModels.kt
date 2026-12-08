@@ -48,7 +48,7 @@ enum class AdEventType {
 }
 
 data class AdGlobalConfig(
-    val provider: String = "LEVELPLAY",
+    val provider: String = "UNITY_ADS",
     val appId: String = "",
     val globalEnabled: Boolean = true,
     val emergencyKillSwitch: Boolean = false,

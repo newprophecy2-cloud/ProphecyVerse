@@ -77,16 +77,20 @@ class AdRewardManager private constructor(private val context: Context) {
                 return@launch
             }
 
-            val appKey = snap.config.appId.trim()
-            if (!com.example.ads.AdConfigurationValidator.isValidAppId(appKey)) {
-                _state.value = AdLifecycleState.Failed("Unity LevelPlay App Key is not configured.")
+            val gameId = snap.config.appId.trim().ifBlank { snap.unityAds.gameId.trim() }
+            if (!com.example.ads.AdConfigurationValidator.isValidAppId(gameId)) {
+                _state.value = AdLifecycleState.Failed("Unity Game ID is not configured.")
                 return@launch
             }
 
             val sessionId = globalAdManager.configRepository.createRewardSession(
                 placementId = resolved.placementId,
                 adUnitId = resolved.adUnitId,
-            ) ?: "ad_${UUID.randomUUID().toString().replace("-", "").take(16)}"
+            )
+            if (sessionId.isNullOrBlank()) {
+                _state.value = AdLifecycleState.Failed("Could not create server reward session.")
+                return@launch
+            }
             val uid = context.getSharedPreferences("pv_cf_auth_prefs", Context.MODE_PRIVATE)
                 .getString("uid", null)?.takeIf { it.isNotBlank() }
             val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
@@ -98,17 +102,31 @@ class AdRewardManager private constructor(private val context: Context) {
                 } else {
                     scope.launch {
                         _state.value = AdLifecycleState.Verifying
-                        val verifyJson = runCatching {
-                            globalAdManager.configRepository.verifyRewardCompletion(
-                                adSessionId = sessionId,
-                                placementId = resolved.placementId,
-                                adUnitId = resolved.adUnitId,
-                                rewardAmount = rewardAmount,
-                            )
-                        }.getOrNull()
+                        if (isTest) {
+                            globalAdManager.unityAdsManager.updateStatus(com.example.ads.UnityAdsSdkStatus.TEST_MODE)
+                            _state.value = AdLifecycleState.Failed("Test ad completed (TEST mode never credits real PV Coins).")
+                            return@launch
+                        }
+                        var verifyJson: org.json.JSONObject? = null
+                        for (attempt in 1..3) {
+                            verifyJson = runCatching {
+                                globalAdManager.configRepository.verifyRewardCompletion(
+                                    adSessionId = sessionId,
+                                    placementId = resolved.placementId,
+                                    adUnitId = resolved.adUnitId,
+                                    rewardAmount = rewardAmount,
+                                )
+                            }.getOrNull()
+                            if (verifyJson != null && verifyJson.optBoolean("ok", false)) break
+                            if (verifyJson?.optBoolean("pendingS2S", false) == true && attempt < 3) {
+                                kotlinx.coroutines.delay(2000L)
+                            } else {
+                                break
+                            }
+                        }
 
                         if (verifyJson != null && verifyJson.optBoolean("ok", false)) {
-                            globalAdManager.levelPlayManager.updateStatus(com.example.ads.LevelPlaySdkStatus.VERIFIED)
+                            globalAdManager.unityAdsManager.updateStatus(com.example.ads.UnityAdsSdkStatus.VERIFIED)
                             val pts = verifyJson.optLong("pointsAwarded", 0L)
                             val msg = verifyJson.optString("message", "Earned +$pts PV Coins!")
                             val cdObj = verifyJson.optJSONObject("cooldown")
@@ -120,7 +138,7 @@ class AdRewardManager private constructor(private val context: Context) {
                             _state.value = AdLifecycleState.Success(message = msg, pointsAwarded = pts)
                         } else {
                             creditedSessions.remove(sessionId)
-                            globalAdManager.levelPlayManager.updateStatus(com.example.ads.LevelPlaySdkStatus.FAILED)
+                            globalAdManager.unityAdsManager.updateStatus(com.example.ads.UnityAdsSdkStatus.FAILED)
                             val cdObj = verifyJson?.optJSONObject("cooldown")
                             if (cdObj != null) {
                                 membershipRepo.syncAdCooldown(
@@ -143,10 +161,10 @@ class AdRewardManager private constructor(private val context: Context) {
             }
             val timeoutMs = snap.config.requestTimeoutMs.coerceAtLeast(10_000L)
 
-            globalAdManager.levelPlayManager.loadAndShowRewarded(
-                appKey = appKey,
+            globalAdManager.unityAdsManager.loadAndShowRewarded(
+                gameId = gameId,
                 placementId = resolved.placementId,
-                adUnitId = resolved.adUnitId,
+                unityPlacementId = resolved.adUnitId,
                 userId = uid,
                 adSessionId = sessionId,
                 testMode = isTest,
