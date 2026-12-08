@@ -77,6 +77,8 @@ class UnityAdsManager(
         currentActivityRef = WeakReference(activity)
     }
 
+    fun currentActivity(): Activity? = currentActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+
     fun unregisterActivity(activity: Activity) {
         if (currentActivityRef?.get() === activity) {
             currentActivityRef = null
@@ -375,12 +377,14 @@ class UnityAdsManager(
         val bannerView = BannerView(activity, cleanPlacement, UnityBannerSize(320, 50))
         bannerView.listener = object : BannerView.IListener {
             override fun onBannerLoaded(view: BannerView) {
+                Log.i(TAG, "Unity Banner loaded placement=$cleanPlacement slot=$placementId")
                 onEvent(placementId, AdFormat.BANNER, cleanPlacement, AdEventType.LOADED, null, "UnityAds")
                 onEvent(placementId, AdFormat.BANNER, cleanPlacement, AdEventType.IMPRESSION, null, "UnityAds")
                 onLoaded()
             }
 
             override fun onBannerFailedToLoad(view: BannerView, errorInfo: BannerErrorInfo) {
+                Log.e(TAG, "Unity Banner load failed placement=$cleanPlacement slot=$placementId code=${errorInfo.errorCode} msg=${errorInfo.errorMessage}")
                 onEvent(placementId, AdFormat.BANNER, cleanPlacement, AdEventType.FAILED, errorInfo.errorCode.name, errorInfo.errorMessage)
                 onFailed()
             }
@@ -392,6 +396,7 @@ class UnityAdsManager(
             override fun onBannerLeftApplication(view: BannerView) {}
             override fun onBannerShown(view: BannerView) {}
         }
+        Log.i(TAG, "Loading Unity Banner placement=$cleanPlacement slot=$placementId")
         onEvent(placementId, AdFormat.BANNER, cleanPlacement, AdEventType.REQUEST, null, null)
         initializeSdk(gameId, testMode) { ok, _ ->
             if (ok) {

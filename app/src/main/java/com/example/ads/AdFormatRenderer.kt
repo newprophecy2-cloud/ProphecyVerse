@@ -1,8 +1,11 @@
 package com.example.ads
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -18,14 +21,22 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.unity3d.services.banners.BannerView
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 @Composable
 fun AdPlacementSlot(
     placementId: String,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val activity = context as? Activity ?: return
     val globalAdManager = remember(context) { GlobalAdManager.getInstance(context) }
+    val activity = remember(context) { context.findActivity() }
+        ?: globalAdManager.unityAdsManager.currentActivity()
+        ?: return
     val snapshot by globalAdManager.snapshot.collectAsStateWithLifecycle()
 
     val resolved = remember(snapshot, placementId) {
@@ -80,7 +91,9 @@ private fun BannerAdSlot(
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(50.dp),
             factory = {
                 globalAdManager.unityAdsManager.createBannerAdView(
                     activity = activity,
