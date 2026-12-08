@@ -238,6 +238,7 @@ class LevelPlayAdManager(
                     override fun onAdLoaded(adInfo: LevelPlayAdInfo) {
                         cancelTimeout()
                         if (finished.get()) return
+                        Log.i(TAG, "Rewarded ad loaded unit=$cleanUnit network=${adInfo.adNetwork} instance=${adInfo.adUnitId}")
                         _sdkStatus.value = LevelPlaySdkStatus.LOADED
                         onEvent(placementId, AdFormat.REWARDED, cleanUnit, AdEventType.LOADED, null, adInfo.adNetwork)
 
@@ -265,6 +266,7 @@ class LevelPlayAdManager(
 
                     override fun onAdLoadFailed(error: LevelPlayAdError) {
                         cancelTimeout()
+                        Log.e(TAG, "Rewarded ad load failed unit=$cleanUnit code=${error.errorCode} msg=${error.errorMessage}")
                         if (finished.compareAndSet(false, true)) {
                             val isNoFill = error.errorMessage.contains("no fill", ignoreCase = true) ||
                                 error.errorCode == 509
@@ -282,6 +284,7 @@ class LevelPlayAdManager(
                     }
 
                     override fun onAdDisplayed(adInfo: LevelPlayAdInfo) {
+                        Log.i(TAG, "Rewarded ad displayed unit=$cleanUnit network=${adInfo.adNetwork}")
                         _sdkStatus.value = LevelPlaySdkStatus.DISPLAYED
                         onEvent(placementId, AdFormat.REWARDED, cleanUnit, AdEventType.IMPRESSION, null, adInfo.adNetwork)
                         onShowing()
@@ -307,6 +310,7 @@ class LevelPlayAdManager(
                     }
 
                     override fun onAdRewarded(reward: LevelPlayReward, adInfo: LevelPlayAdInfo) {
+                        Log.i(TAG, "Rewarded ad completed unit=$cleanUnit reward=${reward.name}:${reward.amount}")
                         rewardedEarned.set(true)
                         _sdkStatus.value = LevelPlaySdkStatus.COMPLETED
                         val amt = reward.amount.coerceAtLeast(1)

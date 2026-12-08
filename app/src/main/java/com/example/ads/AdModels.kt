@@ -140,10 +140,19 @@ data class AdCountryRule(
     val dailyCap: Int = 40,
 )
 
+data class AdUnityNetworkConfig(
+    val enabled: Boolean = false,
+    val gameId: String = "",
+    val rewardedPlacement: String = "",
+    val interstitialPlacement: String = "",
+    val bannerPlacement: String = "",
+)
+
 data class RemoteAdConfigSnapshot(
     val version: Int = 1,
     val effectiveTier: AdAccountTier = AdAccountTier.GUEST,
     val config: AdGlobalConfig = AdGlobalConfig(),
+    val unityAds: AdUnityNetworkConfig = AdUnityNetworkConfig(),
     val rewardConfig: AdRewardConfig = AdRewardConfig(),
     val placements: Map<String, AdPlacementConfig> = emptyMap(),
     val userRules: Map<AdAccountTier, AdUserRule> = emptyMap(),

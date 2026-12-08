@@ -120,6 +120,15 @@ class RemoteAdConfigRepository(context: Context) {
             appOpenDailyCap = cfgObj.optInt("appOpenDailyCap", 4),
         )
 
+        val uaObj = json.optJSONObject("unityAds") ?: JSONObject()
+        val unityAdsCfg = AdUnityNetworkConfig(
+            enabled = uaObj.optBoolean("enabled", false),
+            gameId = uaObj.optString("gameId", "").trim(),
+            rewardedPlacement = uaObj.optString("rewardedPlacement", "").trim(),
+            interstitialPlacement = uaObj.optString("interstitialPlacement", "").trim(),
+            bannerPlacement = uaObj.optString("bannerPlacement", "").trim(),
+        )
+
         val rcObj = json.optJSONObject("rewardConfig") ?: JSONObject()
         val rewardCfg = AdRewardConfig(
             enabled = rcObj.optBoolean("enabled", true),
@@ -211,6 +220,7 @@ class RemoteAdConfigRepository(context: Context) {
             version = json.optInt("version", cfg.configVersion),
             effectiveTier = AdAccountTier.fromString(json.optString("effectiveTier", "GUEST")),
             config = cfg,
+            unityAds = unityAdsCfg,
             rewardConfig = rewardCfg,
             placements = placementsMap.ifEmpty { AdPlacementRegistry.defaultSnapshot().placements },
             userRules = rulesMap.ifEmpty { AdPlacementRegistry.defaultSnapshot().userRules },
