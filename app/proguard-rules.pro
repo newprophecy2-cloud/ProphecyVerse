@@ -32,4 +32,6 @@
 -keep class org.videolan.libvlc.** { *; }
 -keep class com.example.ads.** { *; }
 -keep class com.unity3d.mediation.** { *; }
+-keep class com.unity3d.ads.** { *; }
+-keep class com.unity3d.services.** { *; }
 -keep class com.ironsource.mediationsdk.** { *; }

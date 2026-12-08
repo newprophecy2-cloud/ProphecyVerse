@@ -131,7 +131,13 @@ class LevelPlayAdManager(
 
             isSdkInitializing = true
             _sdkStatus.value = LevelPlaySdkStatus.INITIALIZING
-            Log.i(TAG, "Initializing Unity LevelPlay SDK with remote App Key (len=${cleanKey.length}, testMode=$testMode)")
+            Log.i(TAG, "Initializing Unity LevelPlay SDK v${LevelPlay.getSdkVersion()} with remote App Key (len=${cleanKey.length}, testMode=$testMode)")
+
+            LevelPlay.setAdaptersDebug(testMode)
+            LevelPlay.setConsent(true)
+            if (testMode) {
+                LevelPlay.setMetaData("is_test_suite", "enable")
+            }
 
             val builder = LevelPlayInitRequest.Builder(cleanKey)
             if (!userId.isNullOrBlank()) {
@@ -147,6 +153,9 @@ class LevelPlayAdManager(
                         initializedAppKey = cleanKey
                         _sdkStatus.value = if (isTestMode) LevelPlaySdkStatus.TEST_MODE else LevelPlaySdkStatus.READY
                         Log.i(TAG, "Unity LevelPlay SDK initialized successfully (isAdQualityEnabled=${configuration.isAdQualityEnabled})")
+                        currentActivityRef?.get()?.let { act ->
+                            runCatching { LevelPlay.validateIntegration(act) }
+                        }
                         val callbacks = pendingInitCallbacks.toList()
                         pendingInitCallbacks.clear()
                         callbacks.forEach { it(true, null) }

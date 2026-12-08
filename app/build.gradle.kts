@@ -130,6 +130,7 @@ dependencies {
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
   implementation("com.unity3d.ads-mediation:mediation-sdk:9.8.0")
+  implementation("com.unity3d.ads-mediation:unityads-adapter:5.17.0")
   implementation("com.google.android.gms:play-services-appset:16.0.0")
   implementation("com.google.android.gms:play-services-ads-identifier:18.1.0")
   implementation("com.google.android.gms:play-services-basement:18.4.0")
