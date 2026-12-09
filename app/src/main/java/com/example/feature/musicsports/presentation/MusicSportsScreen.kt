@@ -95,7 +95,7 @@ fun MusicSportsScreen(
                     val active = rootTab == tab
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (active) palette.brand else palette.surfaceCard,
+                        color = if (active) palette.brand else palette.cardBg,
                         border = BorderStroke(0.5.dp, if (active) palette.brandBright else palette.border),
                         modifier = Modifier
                             .weight(1f)
@@ -106,11 +106,11 @@ fun MusicSportsScreen(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(icon, contentDescription = title, tint = if (active) Color.White else palette.textSecondary, modifier = Modifier.size(18.dp))
+                            Icon(icon, contentDescription = title, tint = if (active) Color.White else Color(0xFFB0B8C4), modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = title,
-                                color = if (active) Color.White else palette.textSecondary,
+                                color = if (active) Color.White else Color(0xFFB0B8C4),
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -118,7 +118,7 @@ fun MusicSportsScreen(
                     }
                 }
                 IconButton(onClick = { vm.refreshAll() }) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = palette.textSecondary)
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = Color(0xFFB0B8C4))
                 }
             }
 

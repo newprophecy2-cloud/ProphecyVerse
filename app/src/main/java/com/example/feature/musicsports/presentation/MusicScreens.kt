@@ -32,7 +32,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.example.ads.AdFormatRenderer
 import com.example.ads.HeroUnityBannerView
 import com.example.feature.musicsports.data.*
 import com.example.feature.musicsports.playback.MusicPlayerUiState
@@ -63,7 +62,7 @@ fun MusicSectionScreen(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
                 text = "Music is currently undergoing maintenance.",
-                color = palette.textSecondary,
+                color = Color(0xFFB0B8C4),
                 fontSize = 14.sp
             )
         }
@@ -131,7 +130,7 @@ fun MusicSectionScreen(
                 val active = tab == id
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = if (active) palette.brand else palette.surfaceCard,
+                    color = if (active) palette.brand else palette.cardBg,
                     border = BorderStroke(0.5.dp, if (active) palette.brandBright else palette.border),
                     modifier = Modifier
                         .weight(1f)
@@ -143,7 +142,7 @@ fun MusicSectionScreen(
                     ) {
                         Text(
                             text = label,
-                            color = if (active) Color.White else palette.textSecondary,
+                            color = if (active) Color.White else Color(0xFFB0B8C4),
                             fontSize = 12.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1
@@ -179,7 +178,7 @@ fun MusicSectionScreen(
                 } else if (error != null && home.trending.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(text = error ?: "Error", color = palette.textSecondary, fontSize = 13.sp)
+                            Text(text = error ?: "Error", color = Color(0xFFB0B8C4), fontSize = 13.sp)
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(onClick = { vm.loadMusicHome() }) { Text("Retry") }
                         }
@@ -251,12 +250,12 @@ fun MusicSectionScreen(
                                                 modifier = Modifier
                                                     .size(76.dp)
                                                     .clip(CircleShape)
-                                                    .background(palette.surfaceCard)
+                                                    .background(palette.cardBg)
                                             )
                                             Spacer(modifier = Modifier.height(6.dp))
                                             Text(
                                                 text = artist.name,
-                                                color = palette.textPrimary,
+                                                color = Color.White,
                                                 fontSize = 11.5.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -287,12 +286,12 @@ fun MusicSectionScreen(
                                                 modifier = Modifier
                                                     .size(124.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(palette.surfaceCard)
+                                                    .background(palette.cardBg)
                                             )
                                             Spacer(modifier = Modifier.height(5.dp))
                                             Text(
                                                 text = album.title,
-                                                color = palette.textPrimary,
+                                                color = Color.White,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -300,7 +299,7 @@ fun MusicSectionScreen(
                                             )
                                             Text(
                                                 text = album.artistName,
-                                                color = palette.textSecondary,
+                                                color = Color(0xFFB0B8C4),
                                                 fontSize = 11.sp,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -331,12 +330,12 @@ fun MusicSectionScreen(
                                                 modifier = Modifier
                                                     .size(124.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(palette.surfaceCard)
+                                                    .background(palette.cardBg)
                                             )
                                             Spacer(modifier = Modifier.height(5.dp))
                                             Text(
                                                 text = pl.title,
-                                                color = palette.textPrimary,
+                                                color = Color.White,
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 maxLines = 1,
@@ -461,9 +460,9 @@ fun MusicSectionScreen(
                                                 modifier = Modifier
                                                     .size(64.dp)
                                                     .clip(CircleShape)
-                                                    .background(palette.surfaceCard)
+                                                    .background(palette.cardBg)
                                             )
-                                            Text(a.name, color = palette.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                            Text(a.name, color = Color.White, fontSize = 11.sp, maxLines = 1)
                                         }
                                     }
                                 }
@@ -489,9 +488,9 @@ fun MusicSectionScreen(
                                                 modifier = Modifier
                                                     .size(105.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(palette.surfaceCard)
+                                                    .background(palette.cardBg)
                                             )
-                                            Text(al.title, color = palette.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                            Text(al.title, color = Color.White, fontSize = 11.sp, maxLines = 1)
                                         }
                                     }
                                 }
@@ -524,7 +523,7 @@ fun MusicSectionScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Local Device Music (${localTracks.size})", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text("Local Device Music (${localTracks.size})", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                             OutlinedButton(onClick = {
                                 val perm = if (Build.VERSION.SDK_INT >= 33) {
                                     Manifest.permission.READ_MEDIA_AUDIO
@@ -550,7 +549,7 @@ fun MusicSectionScreen(
                         item {
                             Text(
                                 "No liked songs yet. Tap the heart on any track.",
-                                color = palette.textSecondary,
+                                color = Color(0xFFB0B8C4),
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                             )
@@ -576,7 +575,7 @@ private fun MusicSectionHeader(title: String) {
     val palette = LocalAppThemePalette.current
     Text(
         text = title,
-        color = palette.textPrimary,
+        color = Color.White,
         fontSize = 15.sp,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
@@ -599,7 +598,7 @@ private fun MusicSquareCard(track: MusicTrack, onClick: () -> Unit) {
                 modifier = Modifier
                     .size(126.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(palette.surfaceCard)
+                    .background(palette.cardBg)
             )
             val badge = when (track.playbackType) {
                 PlaybackCapabilityType.FULL_LOCAL -> "LOCAL"
@@ -628,7 +627,7 @@ private fun MusicSquareCard(track: MusicTrack, onClick: () -> Unit) {
         Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = track.title,
-            color = palette.textPrimary,
+            color = Color.White,
             fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -636,7 +635,7 @@ private fun MusicSquareCard(track: MusicTrack, onClick: () -> Unit) {
         )
         Text(
             text = track.artistName,
-            color = palette.textSecondary,
+            color = Color(0xFFB0B8C4),
             fontSize = 11.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -669,13 +668,13 @@ fun MusicTrackRow(
             modifier = Modifier
                 .size(50.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(palette.surfaceCard)
+                .background(palette.cardBg)
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                color = if (playable) palette.textPrimary else palette.textSecondary,
+                color = if (playable) Color.White else Color(0xFFB0B8C4),
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
@@ -692,7 +691,7 @@ fun MusicTrackRow(
                         else -> "Stream"
                     }
                 }",
-                color = palette.textSecondary,
+                color = Color(0xFFB0B8C4),
                 fontSize = 11.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -702,7 +701,7 @@ fun MusicTrackRow(
             Icon(
                 imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                 contentDescription = "Like",
-                tint = if (isLiked) palette.brand else palette.textSecondary
+                tint = if (isLiked) palette.brand else Color(0xFFB0B8C4)
             )
         }
     }
@@ -732,7 +731,7 @@ private fun MusicCollectionDetailView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
                 AsyncImage(
                     model = artworkUrl,
@@ -741,12 +740,12 @@ private fun MusicCollectionDetailView(
                     modifier = Modifier
                         .size(72.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(palette.surfaceCard)
+                        .background(palette.cardBg)
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(title, color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
-                    Text(subtitle, color = palette.textSecondary, fontSize = 12.sp)
+                    Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(subtitle, color = Color(0xFFB0B8C4), fontSize = 12.sp)
                 }
             }
         }
@@ -771,7 +770,7 @@ fun MusicMiniPlayer(
     val track = state.currentTrack ?: return
     val palette = LocalAppThemePalette.current
     Surface(
-        color = palette.surfaceCard,
+        color = palette.cardBg,
         tonalElevation = 4.dp,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(0.5.dp, palette.border),
@@ -794,18 +793,18 @@ fun MusicMiniPlayer(
             )
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(track.title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(track.artistName, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.artistName, color = Color(0xFFB0B8C4), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             IconButton(onClick = onTogglePlayPause) {
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = "Play/Pause",
-                    tint = palette.textPrimary
+                    tint = Color.White
                 )
             }
             IconButton(onClick = onNext) {
-                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = palette.textPrimary)
+                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White)
             }
         }
     }
@@ -846,7 +845,7 @@ fun MusicNowPlayingScreen(
                 }
                 Text(
                     text = if (track.isPreview) "NOW PLAYING (30s PREVIEW)" else "NOW PLAYING",
-                    color = palette.textSecondary,
+                    color = Color(0xFFB0B8C4),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -896,7 +895,7 @@ fun MusicNowPlayingScreen(
                                     )
                                     if (idx != state.currentIndex) {
                                         IconButton(onClick = { vm.playbackController.removeFromQueue(idx) }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textSecondary)
+                                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = Color(0xFFB0B8C4))
                                         }
                                     }
                                 }
@@ -911,7 +910,7 @@ fun MusicNowPlayingScreen(
                             modifier = Modifier
                                 .size(280.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(palette.surfaceCard)
+                                .background(palette.cardBg)
                         )
                     }
                 }
@@ -920,7 +919,7 @@ fun MusicNowPlayingScreen(
             Text(track.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 text = listOf(track.artistName, track.albumTitle).filter { it.isNotBlank() }.joinToString(" • "),
-                color = palette.textSecondary,
+                color = Color(0xFFB0B8C4),
                 fontSize = 13.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -935,8 +934,8 @@ fun MusicNowPlayingScreen(
                 colors = SliderDefaults.colors(thumbColor = palette.brandBright, activeTrackColor = palette.brand)
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(formatTimeMs(state.positionMs), color = palette.textSecondary, fontSize = 11.sp)
-                Text(formatTimeMs(state.durationMs), color = palette.textSecondary, fontSize = 11.sp)
+                Text(formatTimeMs(state.positionMs), color = Color(0xFFB0B8C4), fontSize = 11.sp)
+                Text(formatTimeMs(state.durationMs), color = Color(0xFFB0B8C4), fontSize = 11.sp)
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -946,7 +945,7 @@ fun MusicNowPlayingScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = { vm.playbackController.toggleShuffle() }) {
-                    Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffleEnabled) palette.brandBright else palette.textSecondary)
+                    Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffleEnabled) palette.brandBright else Color(0xFFB0B8C4))
                 }
                 IconButton(onClick = { vm.playbackController.previous() }) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(34.dp))
@@ -969,7 +968,7 @@ fun MusicNowPlayingScreen(
                     Icon(
                         imageVector = if (state.repeatMode == MusicRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
                         contentDescription = "Repeat",
-                        tint = if (state.repeatMode != MusicRepeatMode.OFF) palette.brandBright else palette.textSecondary
+                        tint = if (state.repeatMode != MusicRepeatMode.OFF) palette.brandBright else Color(0xFFB0B8C4)
                     )
                 }
             }

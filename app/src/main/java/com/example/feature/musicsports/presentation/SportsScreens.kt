@@ -61,7 +61,7 @@ fun SportsSectionScreen(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
                 text = "Sports is currently undergoing maintenance.",
-                color = palette.textSecondary,
+                color = Color(0xFFB0B8C4),
                 fontSize = 14.sp
             )
         }
@@ -95,7 +95,7 @@ fun SportsSectionScreen(
                 val active = tab == id
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = if (active) palette.brand else palette.surfaceCard,
+                    color = if (active) palette.brand else palette.cardBg,
                     border = BorderStroke(0.5.dp, if (active) palette.brandBright else palette.border),
                     modifier = Modifier
                         .weight(1f)
@@ -104,7 +104,7 @@ fun SportsSectionScreen(
                     Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
                         Text(
                             text = label,
-                            color = if (active) Color.White else palette.textSecondary,
+                            color = if (active) Color.White else Color(0xFFB0B8C4),
                             fontSize = 11.5.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
@@ -163,7 +163,7 @@ fun SportsSectionScreen(
                 } else if (error != null && list.isEmpty()) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(error ?: "Error", color = palette.textSecondary, fontSize = 13.sp)
+                            Text(error ?: "Error", color = Color(0xFFB0B8C4), fontSize = 13.sp)
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(onClick = { vm.loadSportsHome() }) { Text("Retry") }
                         }
@@ -177,7 +177,7 @@ fun SportsSectionScreen(
                                     SportsSubTab.UPCOMING -> "No upcoming fixtures found for this filter."
                                     else -> "No recent match results found."
                                 },
-                                color = palette.textSecondary,
+                                color = Color(0xFFB0B8C4),
                                 fontSize = 13.sp
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -244,7 +244,7 @@ fun SportsSectionScreen(
                             item {
                                 Text(
                                     "Search Results",
-                                    color = palette.textPrimary,
+                                    color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(12.dp)
@@ -258,7 +258,7 @@ fun SportsSectionScreen(
                         item {
                             Text(
                                 "Favorite Teams (${favTeams.size})",
-                                color = palette.textPrimary,
+                                color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
                                 modifier = Modifier.padding(12.dp)
@@ -278,7 +278,7 @@ fun SportsSectionScreen(
 private fun SportsMatchCard(match: SportsMatch, onClick: () -> Unit) {
     val palette = LocalAppThemePalette.current
     Surface(
-        color = palette.surfaceCard,
+        color = palette.cardBg,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(0.5.dp, palette.border),
         modifier = Modifier
@@ -298,7 +298,7 @@ private fun SportsMatchCard(match: SportsMatch, onClick: () -> Unit) {
                 val isLive = match.matchState == MatchState.LIVE
                 Text(
                     text = if (isLive) "LIVE" else match.status.ifBlank { formatUtcToLocal(match.startTimeUtc) },
-                    color = if (isLive) Color(0xFFFF4D6D) else palette.textSecondary,
+                    color = if (isLive) Color(0xFFFF4D6D) else Color(0xFFB0B8C4),
                     fontSize = 10.5.sp,
                     fontWeight = if (isLive) FontWeight.ExtraBold else FontWeight.Medium,
                     maxLines = 2
@@ -342,7 +342,7 @@ private fun TeamScoreLine(name: String, badgeUrl: String, score: Int?) {
         }
         Text(
             text = name,
-            color = palette.textPrimary,
+            color = Color.White,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -351,7 +351,7 @@ private fun TeamScoreLine(name: String, badgeUrl: String, score: Int?) {
         )
         Text(
             text = score?.toString() ?: "-",
-            color = palette.textPrimary,
+            color = Color.White,
             fontSize = 14.sp,
             fontWeight = FontWeight.Bold
         )
@@ -373,18 +373,18 @@ private fun SportsTeamRow(team: SportsTeam, isFav: Boolean, onToggle: () -> Unit
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(palette.surfaceCard)
+                .background(palette.cardBg)
         )
         Spacer(modifier = Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(team.name, color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(listOf(team.sport, team.league).filter { it.isNotBlank() }.joinToString(" • "), color = palette.textSecondary, fontSize = 11.sp)
+            Text(team.name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(listOf(team.sport, team.league).filter { it.isNotBlank() }.joinToString(" • "), color = Color(0xFFB0B8C4), fontSize = 11.sp)
         }
         IconButton(onClick = onToggle) {
             Icon(
                 imageVector = if (isFav) Icons.Default.Star else Icons.Default.StarBorder,
                 contentDescription = "Favorite",
-                tint = if (isFav) Color(0xFFFFC300) else palette.textSecondary
+                tint = if (isFav) Color(0xFFFFC300) else Color(0xFFB0B8C4)
             )
         }
     }
@@ -414,17 +414,17 @@ private fun SportsMatchDetailScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(match.competition.ifBlank { match.sport }, color = palette.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text(listOf(detail.round, match.venue).filter { it.isNotBlank() }.joinToString(" • "), color = palette.textSecondary, fontSize = 11.sp, maxLines = 1)
+                Text(match.competition.ifBlank { match.sport }, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(listOf(detail.round, match.venue).filter { it.isNotBlank() }.joinToString(" • "), color = Color(0xFFB0B8C4), fontSize = 11.sp, maxLines = 1)
             }
         }
 
         // Scoreboard Header
         Surface(
-            color = palette.surfaceCard,
+            color = palette.cardBg,
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(0.5.dp, palette.border),
             modifier = Modifier
@@ -441,7 +441,7 @@ private fun SportsMatchDetailScreen(
                         AsyncImage(model = match.homeBadge, contentDescription = match.homeTeam, modifier = Modifier.size(44.dp))
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Text(match.homeTeam, color = palette.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(match.homeTeam, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 12.dp)) {
                     Text(
@@ -457,7 +457,7 @@ private fun SportsMatchDetailScreen(
                         AsyncImage(model = match.awayBadge, contentDescription = match.awayTeam, modifier = Modifier.size(44.dp))
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Text(match.awayTeam, color = palette.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(match.awayTeam, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 2)
                 }
             }
         }
@@ -471,18 +471,18 @@ private fun SportsMatchDetailScreen(
             LazyColumn(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                 if (detail.goals.isNotEmpty()) {
                     item {
-                        Text("Match Events", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
+                        Text("Match Events", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(bottom = 8.dp))
                     }
                     items(detail.goals) { g ->
                         Surface(
-                            color = palette.surfaceCard,
+                            color = palette.cardBg,
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
                         ) {
                             Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("${g.minute ?: "-"}'", color = palette.brandBright, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(36.dp))
-                                Text(g.scorer.ifBlank { "Goal" }, color = palette.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                Text(g.score, color = palette.textSecondary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(g.scorer.ifBlank { "Goal" }, color = Color.White, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text(g.score, color = Color(0xFFB0B8C4), fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                             }
                         }
                     }
@@ -490,7 +490,7 @@ private fun SportsMatchDetailScreen(
                     item {
                         Text(
                             text = detail.description.ifBlank { "No additional match events available from provider." },
-                            color = palette.textSecondary,
+                            color = Color(0xFFB0B8C4),
                             fontSize = 12.5.sp
                         )
                     }
@@ -502,11 +502,11 @@ private fun SportsMatchDetailScreen(
                 onVideoPlayingChanged(false)
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                        Icon(Icons.Default.VideocamOff, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(44.dp))
+                        Icon(Icons.Default.VideocamOff, contentDescription = null, tint = Color(0xFFB0B8C4), modifier = Modifier.size(44.dp))
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = videoInfo?.message ?: "Live video is currently unavailable.",
-                            color = palette.textSecondary,
+                            color = Color(0xFFB0B8C4),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium
                         )
