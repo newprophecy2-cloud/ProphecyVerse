@@ -229,18 +229,48 @@ class MusicSportsRepository(private val appContext: Context) {
             val gArr = d.optJSONArray("goals") ?: JSONArray()
             val goals = List(gArr.length()) { idx ->
                 val g = gArr.optJSONObject(idx) ?: JSONObject()
+                val rawMin = g.opt("minute")?.toString()?.takeIf { it != "null" && it.isNotBlank() } ?: ""
                 MatchGoalEvent(
-                    minute = if (g.isNull("minute")) null else g.optInt("minute"),
+                    minute = rawMin,
                     score = g.optString("score", ""),
                     scorer = g.optString("scorer", ""),
                     isPenalty = g.optBoolean("isPenalty", false),
                     isOwnGoal = g.optBoolean("isOwnGoal", false),
                 )
             }
+            val sArr = d.optJSONArray("statistics") ?: JSONArray()
+            val stats = List(sArr.length()) { idx ->
+                val s = sArr.optJSONObject(idx) ?: JSONObject()
+                MatchStat(
+                    label = s.optString("label", ""),
+                    home = s.optString("home", "-"),
+                    away = s.optString("away", "-"),
+                )
+            }.filter { it.label.isNotBlank() }
+            val lArr = d.optJSONArray("lineups") ?: JSONArray()
+            val lineups = List(lArr.length()) { idx ->
+                val l = lArr.optJSONObject(idx) ?: JSONObject()
+                val pArr = l.optJSONArray("players") ?: JSONArray()
+                val players = List(pArr.length()) { pIdx ->
+                    val p = pArr.optJSONObject(pIdx) ?: JSONObject()
+                    MatchLineupPlayer(
+                        name = p.optString("name", ""),
+                        position = p.optString("position", ""),
+                        jersey = p.optString("jersey", ""),
+                        starter = p.optBoolean("starter", true),
+                    )
+                }.filter { it.name.isNotBlank() }
+                MatchLineupTeam(
+                    team = l.optString("team", ""),
+                    players = players,
+                )
+            }.filter { it.team.isNotBlank() && it.players.isNotEmpty() }
             return@withContext Result.success(
                 MatchDetailData(
                     match = parseMatch(mObj),
                     goals = goals,
+                    statistics = stats,
+                    lineups = lineups,
                     description = d.optString("description", ""),
                     season = d.optString("season", ""),
                     round = d.optString("round", ""),
@@ -250,25 +280,112 @@ class MusicSportsRepository(private val appContext: Context) {
         Result.failure(IllegalStateException("Match details unavailable"))
     }
 
+    suspend fun fetchMatchStreams(matchId: String): Pair<Boolean, List<SportsStream>> = withContext(Dispatchers.IO) {
+        val raw = runCatching {
+            CloudflareApiClient.get(appContext, "/api/v1/sports/matches/${Uri.encode(matchId)}/streams", authenticated = false)
+        }.getOrNull()
+        val d = raw?.optJSONObject("data")
+        if (raw?.optBoolean("success", false) == true && d != null) {
+            val available = d.optBoolean("video_available", false)
+            val arr = d.optJSONArray("streams") ?: JSONArray()
+            val streams = List(arr.length()) { idx ->
+                val o = arr.optJSONObject(idx) ?: JSONObject()
+                parseSportsStream(o, matchId)
+            }.filter { it.streamId.isNotBlank() && it.authorizationStatus == "verified" }
+            return@withContext (available && streams.isNotEmpty()) to streams
+        }
+        false to emptyList()
+    }
+
+    suspend fun resolveStreamPlayback(streamId: String): Result<SportsStream> = withContext(Dispatchers.IO) {
+        val raw = runCatching {
+            CloudflareApiClient.get(appContext, "/api/v1/sports/playback/${Uri.encode(streamId)}", authenticated = false)
+        }.getOrNull()
+        val d = raw?.optJSONObject("data")
+        if (raw?.optBoolean("success", false) == true && d != null) {
+            val stream = parseSportsStream(d, d.optString("matchId", ""))
+            val url = stream.streamUrl.orEmpty()
+            if (url.startsWith("https://") && stream.authorizationStatus == "verified") {
+                return@withContext Result.success(stream)
+            }
+            return@withContext Result.failure(IllegalStateException("Stream URL is not authorized or not HTTPS."))
+        }
+        val errMsg = raw?.optJSONObject("error")?.optString("message") ?: "Unable to resolve authorized stream."
+        Result.failure(IllegalStateException(errMsg))
+    }
+
     suspend fun fetchMatchVideo(matchId: String): SportsVideoInfo = withContext(Dispatchers.IO) {
+        val (multiAvailable, multiStreams) = fetchMatchStreams(matchId)
         val raw = runCatching {
             CloudflareApiClient.get(appContext, "/api/v1/sports/matches/${Uri.encode(matchId)}/video", authenticated = false)
         }.getOrNull()
         val d = raw?.optJSONObject("data")
+        val legacyAvailable = raw?.optBoolean("success", false) == true && d?.optBoolean("available", false) == true
+        val legacyUrl = d?.optString("streamUrl", "")?.takeIf { it.startsWith("https://") }
+        val allStreams = if (multiStreams.isNotEmpty()) {
+            multiStreams
+        } else if (legacyAvailable && legacyUrl != null) {
+            listOf(
+                SportsStream(
+                    streamId = "legacy_$matchId",
+                    matchId = matchId,
+                    providerId = "admin_registered",
+                    streamUrl = legacyUrl,
+                    format = parseStreamFormat(d?.optString("streamType", "HLS") ?: "HLS"),
+                    quality = "Auto",
+                    language = "Default",
+                    availability = StreamAvailability.AVAILABLE,
+                    authorizationStatus = "verified",
+                )
+            )
+        } else {
+            emptyList()
+        }
+        SportsVideoInfo(
+            matchId = matchId,
+            available = multiAvailable || (legacyAvailable && legacyUrl != null),
+            message = d?.optString("message", "Live video is currently unavailable.") ?: "Live video is currently unavailable.",
+            title = d?.optString("title", "") ?: "",
+            competition = d?.optString("competition", "") ?: "",
+            streamUrl = legacyUrl,
+            streamType = d?.optString("streamType", "")?.takeIf { it.isNotBlank() && it != "null" },
+            thumbnailUrl = d?.optString("thumbnailUrl", "") ?: "",
+            isLive = d?.optBoolean("isLive", false) ?: (multiAvailable),
+            streams = allStreams,
+        )
+    }
+
+    suspend fun fetchTeamDetails(teamId: String): Result<TeamDetailData> = withContext(Dispatchers.IO) {
+        val raw = runCatching {
+            CloudflareApiClient.get(appContext, "/api/v1/sports/teams/${Uri.encode(teamId)}", authenticated = false)
+        }.getOrNull()
+        val d = raw?.optJSONObject("data")
         if (raw?.optBoolean("success", false) == true && d != null) {
-            return@withContext SportsVideoInfo(
-                matchId = d.optString("matchId", matchId),
-                available = d.optBoolean("available", false),
-                message = d.optString("message", "Live video is currently unavailable."),
-                title = d.optString("title", ""),
-                competition = d.optString("competition", ""),
-                streamUrl = d.optString("streamUrl", "").takeIf { it.isNotBlank() && it != "null" },
-                streamType = d.optString("streamType", "").takeIf { it.isNotBlank() && it != "null" },
-                thumbnailUrl = d.optString("thumbnailUrl", ""),
-                isLive = d.optBoolean("isLive", false),
+            val team = SportsTeam(
+                id = d.optString("id", teamId),
+                name = d.optString("name", ""),
+                sport = d.optString("sport", ""),
+                league = d.optString("league", ""),
+                badgeUrl = d.optString("badgeUrl", ""),
+                country = d.optString("country", ""),
+            )
+            val recent = (d.optJSONArray("recentResults") ?: JSONArray()).let { arr ->
+                List(arr.length()) { parseMatch(arr.optJSONObject(it) ?: JSONObject()) }.filter { it.id.isNotBlank() }
+            }
+            val upcoming = (d.optJSONArray("upcomingFixtures") ?: JSONArray()).let { arr ->
+                List(arr.length()) { parseMatch(arr.optJSONObject(it) ?: JSONObject()) }.filter { it.id.isNotBlank() }
+            }
+            return@withContext Result.success(
+                TeamDetailData(
+                    team = team,
+                    stadium = d.optString("stadium", ""),
+                    description = d.optString("description", ""),
+                    recentResults = recent,
+                    upcomingFixtures = upcoming,
+                )
             )
         }
-        SportsVideoInfo(matchId = matchId, available = false)
+        Result.failure(IllegalStateException("Team details unavailable"))
     }
 
     suspend fun searchTeams(query: String): List<SportsTeam> = withContext(Dispatchers.IO) {
@@ -534,5 +651,97 @@ class MusicSportsRepository(private val appContext: Context) {
             thumbnailUrl = m.optString("thumbnailUrl", ""),
             hasLiveVideo = m.optBoolean("hasLiveVideo", false),
         )
+    }
+
+    private fun parseStreamFormat(raw: String): StreamFormat = when (raw.uppercase()) {
+        "HLS", "M3U8" -> StreamFormat.HLS
+        "DASH", "MPD" -> StreamFormat.DASH
+        "MP4" -> StreamFormat.MP4
+        else -> StreamFormat.OTHER
+    }
+
+    private fun parseStreamAvailability(raw: String): StreamAvailability = when (raw.uppercase()) {
+        "AVAILABLE" -> StreamAvailability.AVAILABLE
+        "TEMPORARILY_UNAVAILABLE" -> StreamAvailability.TEMPORARILY_UNAVAILABLE
+        "EXPIRED" -> StreamAvailability.EXPIRED
+        "OFFLINE" -> StreamAvailability.OFFLINE
+        else -> StreamAvailability.UNKNOWN
+    }
+
+    private fun parseSportsStream(o: JSONObject, fallbackMatchId: String): SportsStream {
+        val headersObj = o.optJSONObject("headers")
+        val headersMap = mutableMapOf<String, String>()
+        if (headersObj != null) {
+            headersObj.keys().forEach { k ->
+                headersMap[k] = headersObj.optString(k, "")
+            }
+        }
+        return SportsStream(
+            streamId = o.optString("streamId", o.optString("stream_id", "")),
+            matchId = o.optString("matchId", o.optString("match_id", fallbackMatchId)),
+            providerId = o.optString("providerId", o.optString("provider", "")),
+            streamUrl = o.optString("streamUrl", "").takeIf { it.isNotBlank() && it != "null" },
+            format = parseStreamFormat(o.optString("format", "HLS")),
+            quality = o.optString("quality", "").takeIf { it.isNotBlank() && it != "null" },
+            language = o.optString("language", "").takeIf { it.isNotBlank() && it != "null" },
+            headers = headersMap,
+            expiresAt = o.optString("expiresAt", o.optString("expires_at", "")).takeIf { it.isNotBlank() && it != "null" },
+            availability = parseStreamAvailability(o.optString("availability", "AVAILABLE")),
+            authorizationStatus = o.optString("authorizationStatus", o.optString("authorization_status", "pending")),
+        )
+    }
+
+    fun getReminders(): List<SportsReminder> {
+        val raw = prefs.getString("sports_reminders_json", "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+        return List(arr.length()) { i ->
+            val o = arr.optJSONObject(i) ?: JSONObject()
+            SportsReminder(
+                matchId = o.optString("matchId", ""),
+                title = o.optString("title", ""),
+                competition = o.optString("competition", ""),
+                kickoffUtc = o.optString("kickoffUtc", ""),
+                remindBeforeMinutes = o.optInt("remindBeforeMinutes", 15),
+                enabled = o.optBoolean("enabled", true),
+            )
+        }.filter { it.matchId.isNotBlank() }
+    }
+
+    fun saveReminders(list: List<SportsReminder>) {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("matchId", r.matchId)
+                put("title", r.title)
+                put("competition", r.competition)
+                put("kickoffUtc", r.kickoffUtc)
+                put("remindBeforeMinutes", r.remindBeforeMinutes)
+                put("enabled", r.enabled)
+            })
+        }
+        prefs.edit().putString("sports_reminders_json", arr.toString()).apply()
+    }
+
+    fun getNotificationPrefs(): SportsNotificationPrefs {
+        val raw = prefs.getString("sports_notif_prefs_json", null) ?: return SportsNotificationPrefs()
+        val o = runCatching { JSONObject(raw) }.getOrNull() ?: return SportsNotificationPrefs()
+        return SportsNotificationPrefs(
+            enabled = o.optBoolean("enabled", true),
+            remindersEnabled = o.optBoolean("remindersEnabled", true),
+            goalAlertsEnabled = o.optBoolean("goalAlertsEnabled", true),
+            scoreUpdatesEnabled = o.optBoolean("scoreUpdatesEnabled", true),
+            defaultRemindMinutes = o.optInt("defaultRemindMinutes", 15),
+        )
+    }
+
+    fun saveNotificationPrefs(np: SportsNotificationPrefs) {
+        val o = JSONObject().apply {
+            put("enabled", np.enabled)
+            put("remindersEnabled", np.remindersEnabled)
+            put("goalAlertsEnabled", np.goalAlertsEnabled)
+            put("scoreUpdatesEnabled", np.scoreUpdatesEnabled)
+            put("defaultRemindMinutes", np.defaultRemindMinutes)
+        }
+        prefs.edit().putString("sports_notif_prefs_json", o.toString()).apply()
     }
 }

@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 
 enum class MusicSportsRootTab { MUSIC, SPORTS }
 enum class MusicSubTab { HOME, EXPLORE, SEARCH, LIBRARY }
-enum class SportsSubTab { LIVE, UPCOMING, RESULTS, FAVORITES }
+enum class SportsSubTab { HOME, LIVE, UPCOMING, RESULTS, FAVORITES }
 
 class MusicSportsViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -29,7 +29,7 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     private val _musicTab = MutableStateFlow(MusicSubTab.HOME)
     val musicTab: StateFlow<MusicSubTab> = _musicTab.asStateFlow()
 
-    private val _sportsTab = MutableStateFlow(SportsSubTab.LIVE)
+    private val _sportsTab = MutableStateFlow(SportsSubTab.HOME)
     val sportsTab: StateFlow<SportsSubTab> = _sportsTab.asStateFlow()
 
     private val _config = MutableStateFlow(MusicSportsConfig())
@@ -119,11 +119,22 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     private val _isSportsVideoPlaying = MutableStateFlow(false)
     val isSportsVideoPlaying: StateFlow<Boolean> = _isSportsVideoPlaying.asStateFlow()
 
+    private val _reminders = MutableStateFlow<List<SportsReminder>>(emptyList())
+    val reminders: StateFlow<List<SportsReminder>> = _reminders.asStateFlow()
+
+    private val _notificationPrefs = MutableStateFlow(SportsNotificationPrefs())
+    val notificationPrefs: StateFlow<SportsNotificationPrefs> = _notificationPrefs.asStateFlow()
+
+    private val _selectedTeamDetail = MutableStateFlow<TeamDetailData?>(null)
+    val selectedTeamDetail: StateFlow<TeamDetailData?> = _selectedTeamDetail.asStateFlow()
+
     private var searchJob: Job? = null
 
     init {
         _likedTracks.value = repository.getLikedTracks()
         _favoriteTeams.value = repository.getFavoriteTeams()
+        _reminders.value = repository.getReminders()
+        _notificationPrefs.value = repository.getNotificationPrefs()
         refreshAll()
     }
 
@@ -299,5 +310,53 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
         _selectedMatchDetail.value = null
         _selectedMatchVideo.value = null
         _isSportsVideoPlaying.value = false
+    }
+
+    fun toggleMatchReminder(match: SportsMatch) {
+        val prefs = _notificationPrefs.value
+        val current = _reminders.value.toMutableList()
+        val existing = current.firstOrNull { it.matchId == match.id }
+        val ctx = getApplication<Application>()
+        if (existing != null) {
+            current.removeAll { it.matchId == match.id }
+            com.example.feature.musicsports.notifications.SportsReminderManager.cancelReminder(
+                ctx,
+                match.id,
+                existing.remindBeforeMinutes
+            )
+        } else {
+            val reminder = SportsReminder(
+                matchId = match.id,
+                title = "${match.homeTeam} vs ${match.awayTeam}",
+                competition = match.competition,
+                kickoffUtc = match.startTimeUtc,
+                remindBeforeMinutes = prefs.defaultRemindMinutes,
+                enabled = true,
+            )
+            current.add(0, reminder)
+            if (prefs.enabled && prefs.remindersEnabled) {
+                com.example.feature.musicsports.notifications.SportsReminderManager.scheduleReminder(ctx, reminder)
+            }
+        }
+        _reminders.value = current
+        repository.saveReminders(current)
+    }
+
+    fun updateNotificationPrefs(newPrefs: SportsNotificationPrefs) {
+        _notificationPrefs.value = newPrefs
+        repository.saveNotificationPrefs(newPrefs)
+    }
+
+    fun openTeam(teamId: String) {
+        if (teamId.isBlank()) return
+        viewModelScope.launch {
+            repository.fetchTeamDetails(teamId).onSuccess {
+                _selectedTeamDetail.value = it
+            }
+        }
+    }
+
+    fun closeTeam() {
+        _selectedTeamDetail.value = null
     }
 }
