@@ -111,7 +111,7 @@ class LibVlcEngineAdapter(
         _state.value = PlaybackEngineState.INITIALIZING
         try {
             val options = arrayListOf(
-                "--network-caching=1500",
+                "--network-caching=700",
                 "--http-reconnect",
                 "--aout=android_audiotrack"
             )

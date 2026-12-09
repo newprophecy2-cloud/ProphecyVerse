@@ -68,6 +68,12 @@ class UnityAdsManager(
     var isTestMode: Boolean = false
         private set
 
+    @Volatile
+    private var preloadedInterstitialPlacement: String? = null
+
+    @Volatile
+    private var isInterstitialLoading: Boolean = false
+
     private val _sdkStatus = MutableStateFlow(UnityAdsSdkStatus.NOT_CONFIGURED)
     val sdkStatus: StateFlow<UnityAdsSdkStatus> = _sdkStatus.asStateFlow()
 
@@ -302,6 +308,88 @@ class UnityAdsManager(
                     }
                 })
             }
+        }
+    }
+
+    fun preloadInterstitial(
+        gameId: String,
+        placementId: String,
+        unityPlacementId: String,
+        testMode: Boolean = false,
+    ) {
+        val cleanPlacement = unityPlacementId.trim()
+        if (!AdConfigurationValidator.isValidAdUnitId(cleanPlacement)) return
+        if (preloadedInterstitialPlacement == cleanPlacement || isInterstitialLoading) return
+        initializeSdk(gameId, testMode) { ok, _ ->
+            if (!ok) return@initializeSdk
+            mainHandler.post {
+                if (preloadedInterstitialPlacement == cleanPlacement || isInterstitialLoading) return@post
+                isInterstitialLoading = true
+                onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.REQUEST, null, null)
+                UnityAds.load(cleanPlacement, UnityAdsLoadOptions(), object : IUnityAdsLoadListener {
+                    override fun onUnityAdsAdLoaded(loadedPlacement: String) {
+                        isInterstitialLoading = false
+                        preloadedInterstitialPlacement = loadedPlacement
+                        onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.LOADED, null, "UnityAds")
+                    }
+
+                    override fun onUnityAdsFailedToLoad(p: String, e: UnityAds.UnityAdsLoadError, m: String) {
+                        isInterstitialLoading = false
+                        if (preloadedInterstitialPlacement == p) preloadedInterstitialPlacement = null
+                        onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.FAILED, e.name, m)
+                    }
+                })
+            }
+        }
+    }
+
+    fun showPreloadedInterstitialIfReady(
+        gameId: String,
+        placementId: String,
+        unityPlacementId: String,
+        testMode: Boolean = false,
+        onShown: (() -> Unit)? = null,
+        onContinue: () -> Unit,
+    ) {
+        val cleanPlacement = unityPlacementId.trim()
+        val activity = currentActivityRef?.get()
+        if (preloadedInterstitialPlacement != cleanPlacement ||
+            activity == null || activity.isFinishing || activity.isDestroyed
+        ) {
+            onContinue()
+            preloadInterstitial(gameId, placementId, cleanPlacement, testMode)
+            return
+        }
+        preloadedInterstitialPlacement = null
+        mainHandler.post {
+            var continued = false
+            fun finishOnce() {
+                if (!continued) {
+                    continued = true
+                    onContinue()
+                }
+            }
+            UnityAds.show(activity, cleanPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
+                override fun onUnityAdsShowFailure(p: String, e: UnityAds.UnityAdsShowError, m: String) {
+                    onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.FAILED, e.name, m)
+                    finishOnce()
+                    preloadInterstitial(gameId, placementId, cleanPlacement, testMode)
+                }
+
+                override fun onUnityAdsShowStart(p: String) {
+                    onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.IMPRESSION, null, "UnityAds")
+                    onShown?.invoke()
+                }
+
+                override fun onUnityAdsShowClick(p: String) {
+                    onEvent(placementId, AdFormat.INTERSTITIAL, cleanPlacement, AdEventType.CLICK, null, "UnityAds")
+                }
+
+                override fun onUnityAdsShowComplete(p: String, state: UnityAds.UnityAdsShowCompletionState) {
+                    finishOnce()
+                    preloadInterstitial(gameId, placementId, cleanPlacement, testMode)
+                }
+            })
         }
     }
 

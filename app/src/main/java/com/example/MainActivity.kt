@@ -426,11 +426,13 @@ fun MainAppNav(
 
     // Unified MovieBox Watch UX: tapping any title launches directly into Player + Info + Episodes + For You
     fun navigateToWatch(animeId: String, episodeId: String = "auto") {
-        navigationScope.launch {
-            val route = canonicalRepository.resolveCanonicalRoute(animeId)
-            navController.navigate(
-                Screen.Player.createRoute(route.animeId, episodeId)
-            ) { launchSingleTop = true }
+        com.example.ads.GlobalAdManager.getInstance(context).showInterstitialIfReady {
+            navigationScope.launch {
+                val route = canonicalRepository.resolveCanonicalRoute(animeId)
+                navController.navigate(
+                    Screen.Player.createRoute(route.animeId, episodeId)
+                ) { launchSingleTop = true }
+            }
         }
     }
 
@@ -562,7 +564,9 @@ fun MainAppNav(
                     productionId = prodId,
                     onBack = { navController.popBackStack() },
                     onPlayEpisode = { pId, epId ->
-                        navController.navigate(Screen.Player.createRoute(pId, epId))
+                        com.example.ads.GlobalAdManager.getInstance(context).showInterstitialIfReady {
+                            navController.navigate(Screen.Player.createRoute(pId, epId))
+                        }
                     },
                     onOpenStudio = { sId ->
                         navController.navigate(Screen.StudioProfile.createRoute(sId))

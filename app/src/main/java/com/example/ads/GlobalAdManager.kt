@@ -45,6 +45,9 @@ class GlobalAdManager private constructor(context: Context) {
                 val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
                 if (snap.config.globalEnabled && !snap.config.emergencyKillSwitch && AdConfigurationValidator.isValidAppId(gameId)) {
                     unityAdsManager.initializeSdk(gameId = gameId, testMode = isTest)
+                    if (snap.config.preloadEnabled) {
+                        preloadInterstitialIfAllowed(snap, gameId, isTest)
+                    }
                 } else {
                     unityAdsManager.updateStatus(UnityAdsSdkStatus.NOT_CONFIGURED)
                 }
@@ -59,6 +62,9 @@ class GlobalAdManager private constructor(context: Context) {
             val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
             if (snap.config.globalEnabled && !snap.config.emergencyKillSwitch && AdConfigurationValidator.isValidAppId(gameId)) {
                 unityAdsManager.initializeSdk(gameId = gameId, testMode = isTest)
+                if (snap.config.preloadEnabled) {
+                    preloadInterstitialIfAllowed(snap, gameId, isTest)
+                }
             }
         }
     }
@@ -80,6 +86,51 @@ class GlobalAdManager private constructor(context: Context) {
         if (!frequencyController.canShow(resolved, snap.config, rule)) return null
         if (!fallbackManager.shouldAllowRetry(placementId, snap.config.retryMaxAttempts)) return null
         return resolved
+    }
+
+    private fun preloadInterstitialIfAllowed(
+        snap: RemoteAdConfigSnapshot,
+        gameId: String,
+        isTest: Boolean,
+        placementId: String = AdPlacementRegistry.INTERSTITIAL_PLAYER,
+    ) {
+        val resolved = resolveForPlacement(placementId) ?: return
+        if (resolved.format != AdFormat.INTERSTITIAL) return
+        unityAdsManager.preloadInterstitial(
+            gameId = gameId,
+            placementId = resolved.placementId,
+            unityPlacementId = resolved.adUnitId,
+            testMode = isTest,
+        )
+    }
+
+    fun showInterstitialIfReady(
+        placementId: String = AdPlacementRegistry.INTERSTITIAL_PLAYER,
+        onContinue: () -> Unit,
+    ) {
+        val snap = snapshot.value
+        val gameId = snap.config.appId.trim().ifBlank { snap.unityAds.gameId.trim() }
+        val resolved = resolveForPlacement(placementId)
+        if (resolved == null ||
+            resolved.format != AdFormat.INTERSTITIAL ||
+            !snap.config.globalEnabled ||
+            snap.config.emergencyKillSwitch ||
+            !AdConfigurationValidator.isValidAppId(gameId)
+        ) {
+            onContinue()
+            return
+        }
+        val isTest = snap.config.environment.equals("TEST", ignoreCase = true)
+        unityAdsManager.showPreloadedInterstitialIfReady(
+            gameId = gameId,
+            placementId = resolved.placementId,
+            unityPlacementId = resolved.adUnitId,
+            testMode = isTest,
+            onShown = {
+                frequencyController.recordShown(resolved.placementId, AdFormat.INTERSTITIAL)
+            },
+            onContinue = onContinue,
+        )
     }
 
     companion object {

@@ -16,6 +16,7 @@ object AdPlacementRegistry {
     const val PREMIUM = "premium"
     const val GALLERY = "gallery"
     const val COMMENTS = "comments"
+    const val INTERSTITIAL_PLAYER = "interstitial_player"
 
     fun testUnitFor(format: AdFormat): String = ""
 
@@ -36,6 +37,7 @@ object AdPlacementRegistry {
             AdPlacementConfig(PREMIUM, "Premium", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "BOTTOM"),
             AdPlacementConfig(GALLERY, "Gallery", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "FEED_INLINE", 10, 0, 4),
             AdPlacementConfig(COMMENTS, "Comments", false, AdFormat.BANNER, listOf(AdFormat.BANNER), "", "COMMENTS_TOP", 15, 0, 5),
+            AdPlacementConfig(INTERSTITIAL_PLAYER, "Player Transition", false, AdFormat.INTERSTITIAL, listOf(AdFormat.INTERSTITIAL), "", "PRE_PLAYER", 10, 90),
         ).associateBy { it.placementId }
 
         val rules = mapOf(
