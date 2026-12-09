@@ -638,19 +638,71 @@ fun HomeScreen(
     }
 }
 
+sealed interface HeroCarouselItem {
+    data class Content(val anime: AnimeEntry) : HeroCarouselItem
+    data class CustomAd(val slide: com.example.ads.HeroAdSlide) : HeroCarouselItem
+    data class UnityBanner(val placementId: String) : HeroCarouselItem
+}
+
 @Composable
 fun HeroCarouselBanner(
     items: List<AnimeEntry>,
     onItemClick: (String) -> Unit
 ) {
-    val pagerState = rememberPagerState(pageCount = { items.size })
+    val context = LocalContext.current
+    val globalAdManager = remember(context) { com.example.ads.GlobalAdManager.getInstance(context) }
+    val adSnapshot by globalAdManager.snapshot.collectAsState()
+    val heroAds = adSnapshot.heroAds
+    val rule = adSnapshot.userRules[adSnapshot.effectiveTier]
+        ?: adSnapshot.userRules[com.example.ads.AdAccountTier.GUEST]
+    val adsAllowed = adSnapshot.config.globalEnabled &&
+        !adSnapshot.config.emergencyKillSwitch &&
+        (rule?.adsEnabled != false)
 
-    LaunchedEffect(items.size) {
-        if (items.size > 1) {
+    var unityBannerFailed by remember(heroAds.unityPlacementId, heroAds.unityBannerEnabled) {
+        mutableStateOf(false)
+    }
+
+    val slides: List<HeroCarouselItem> = remember(items, heroAds, adsAllowed, unityBannerFailed) {
+        val adPool = mutableListOf<HeroCarouselItem>()
+        if (adsAllowed) {
+            heroAds.slides.forEach { adPool.add(HeroCarouselItem.CustomAd(it)) }
+            if (heroAds.unityBannerEnabled && (rule?.allowBanner != false) && !unityBannerFailed) {
+                adPool.add(HeroCarouselItem.UnityBanner(heroAds.unityPlacementId))
+            }
+        }
+        when {
+            !adsAllowed || heroAds.displayMode == com.example.ads.HeroDisplayMode.CONTENT_ONLY || adPool.isEmpty() ->
+                items.map { HeroCarouselItem.Content(it) }
+
+            heroAds.displayMode == com.example.ads.HeroDisplayMode.ADS_ONLY ->
+                adPool
+
+            else -> { // MIXED
+                val mixed = mutableListOf<HeroCarouselItem>()
+                val interval = heroAds.mixInterval.coerceAtLeast(1)
+                var adIdx = 0
+                items.forEachIndexed { index, anime ->
+                    mixed.add(HeroCarouselItem.Content(anime))
+                    if ((index + 1) % interval == 0) {
+                        mixed.add(adPool[adIdx % adPool.size])
+                        adIdx++
+                    }
+                }
+                if (items.isEmpty()) mixed.addAll(adPool)
+                mixed
+            }
+        }
+    }
+
+    val pagerState = rememberPagerState(pageCount = { slides.size })
+
+    LaunchedEffect(slides.size) {
+        if (slides.size > 1) {
             while (true) {
                 delay(5000)
                 if (!pagerState.isScrollInProgress) {
-                    val nextPage = (pagerState.currentPage + 1) % items.size
+                    val nextPage = (pagerState.currentPage + 1) % slides.size
                     pagerState.animateScrollToPage(nextPage)
                 }
             }
@@ -668,21 +720,40 @@ fun HeroCarouselBanner(
             contentPadding = PaddingValues(horizontal = 12.dp),
             pageSpacing = 10.dp
         ) { page ->
-            val anime = items[page]
-            HeroBannerSlide(
-                anime = anime,
-                onClick = { onItemClick(anime.id) }
-            )
+            when (val slide = slides[page]) {
+                is HeroCarouselItem.Content -> HeroBannerSlide(
+                    anime = slide.anime,
+                    onClick = { onItemClick(slide.anime.id) }
+                )
+                is HeroCarouselItem.CustomAd -> HeroCustomAdSlide(
+                    slide = slide.slide,
+                    onClick = {
+                        val url = slide.slide.clickUrl.trim()
+                        if (url.startsWith("https://") || url.startsWith("http://")) {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                    }
+                )
+                is HeroCarouselItem.UnityBanner -> HeroUnityBannerSlide(
+                    unityPlacementId = slide.placementId,
+                    onLoadFailed = { unityBannerFailed = true }
+                )
+            }
         }
 
-        if (items.size > 1) {
+        if (slides.size > 1) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items.forEachIndexed { idx, _ ->
+                slides.forEachIndexed { idx, _ ->
                     val active = idx == pagerState.currentPage
                     Box(
                         modifier = Modifier
@@ -693,6 +764,126 @@ fun HeroCarouselBanner(
                             .background(if (active) com.example.ui.theme.LocalAppThemePalette.current.brandBright else Color.White.copy(alpha = 0.25f))
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroCustomAdSlide(
+    slide: com.example.ads.HeroAdSlide,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = slide.clickUrl.isNotBlank(), onClick = onClick),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = slide.imageUrl,
+                contentDescription = slide.title.ifBlank { "Sponsored Banner" },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (slide.title.isNotBlank() || slide.subtitle.isNotBlank() || slide.badgeText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    SpaceDark.copy(alpha = 0.30f),
+                                    SpaceDark.copy(alpha = 0.88f)
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(12.dp)
+                ) {
+                    if (slide.badgeText.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = com.example.ui.theme.LocalAppThemePalette.current.brand
+                        ) {
+                            Text(
+                                text = slide.badgeText,
+                                color = Color.White,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (slide.title.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = slide.title,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (slide.subtitle.isNotBlank()) {
+                        Text(
+                            text = slide.subtitle,
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroUnityBannerSlide(
+    unityPlacementId: String,
+    onLoadFailed: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(16f / 9f)
+            .clip(RoundedCornerShape(10.dp)),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
+        colors = CardDefaults.cardColors(containerColor = SurfaceDark)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            com.example.ads.HeroUnityBannerView(
+                unityPlacementId = unityPlacementId,
+                modifier = Modifier.fillMaxSize(),
+                onLoadFailed = onLoadFailed,
+            )
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = com.example.ui.theme.LocalAppThemePalette.current.brand.copy(alpha = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "SPONSORED",
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
         }
     }

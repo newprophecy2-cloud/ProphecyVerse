@@ -133,3 +133,85 @@ private fun BannerAdSlot(
         )
     }
 }
+
+@Composable
+fun HeroUnityBannerView(
+    unityPlacementId: String,
+    modifier: Modifier = Modifier,
+    onLoadedState: (Boolean) -> Unit = {},
+    onLoadFailed: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() } ?: return
+    val globalAdManager = remember(context) { GlobalAdManager.getInstance(context) }
+    val snapshot by globalAdManager.snapshot.collectAsState()
+
+    val gameId = snapshot.config.appId.trim().ifBlank { snapshot.unityAds.gameId.trim() }
+    if (!AdConfigurationValidator.isValidAppId(gameId)) {
+        LaunchedEffect(Unit) { onLoadFailed() }
+        return
+    }
+    val cleanPlacement = unityPlacementId.trim().ifBlank { snapshot.unityAds.bannerPlacement.trim() }
+    if (!AdConfigurationValidator.isValidAdUnitId(cleanPlacement)) {
+        LaunchedEffect(Unit) { onLoadFailed() }
+        return
+    }
+    val isTest = snapshot.config.environment.equals("TEST", ignoreCase = true)
+
+    var failed by remember(cleanPlacement) { mutableStateOf(false) }
+    var loaded by remember(cleanPlacement) { mutableStateOf(false) }
+    var adViewRef by remember(cleanPlacement) { mutableStateOf<BannerView?>(null) }
+
+    DisposableEffect(cleanPlacement) {
+        onDispose {
+            adViewRef?.destroy()
+            adViewRef = null
+        }
+    }
+
+    if (failed) return
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(
+            modifier = Modifier
+                .width(320.dp)
+                .height(50.dp),
+            factory = { ctx ->
+                val density = ctx.resources.displayMetrics.density
+                val wPx = (320f * density).roundToInt()
+                val hPx = (50f * density).roundToInt()
+                val container = FrameLayout(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(wPx, hPx, Gravity.CENTER)
+                }
+                val banner = globalAdManager.unityAdsManager.createBannerAdView(
+                    activity = activity,
+                    gameId = gameId,
+                    placementId = "hero_banner",
+                    unityPlacementId = cleanPlacement,
+                    testMode = isTest,
+                    onLoaded = {
+                        loaded = true
+                        onLoadedState(true)
+                        container.post {
+                            adViewRef?.requestLayout()
+                            container.requestLayout()
+                        }
+                    },
+                    onFailed = {
+                        failed = true
+                        onLoadFailed()
+                    },
+                )
+                adViewRef = banner
+                container.addView(banner, FrameLayout.LayoutParams(wPx, hPx, Gravity.CENTER))
+                container
+            },
+            update = { container ->
+                if (loaded) container.requestLayout()
+            },
+        )
+    }
+}

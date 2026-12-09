@@ -216,6 +216,36 @@ class RemoteAdConfigRepository(context: Context) {
             )
         } else null
 
+        val heroObj = json.optJSONObject("heroAds")
+        val heroSlides = mutableListOf<HeroAdSlide>()
+        if (heroObj != null) {
+            val sArr = heroObj.optJSONArray("slides") ?: JSONArray()
+            for (i in 0 until sArr.length()) {
+                val s = sArr.optJSONObject(i) ?: continue
+                val img = s.optString("imageUrl", "").trim()
+                if (img.isBlank()) continue
+                heroSlides.add(
+                    HeroAdSlide(
+                        id = s.optString("id", "hero_ad_$i"),
+                        title = s.optString("title", ""),
+                        subtitle = s.optString("subtitle", ""),
+                        badgeText = s.optString("badgeText", "SPONSORED").ifBlank { "SPONSORED" },
+                        imageUrl = img,
+                        clickUrl = s.optString("clickUrl", "").trim(),
+                        enabled = s.optBoolean("enabled", true),
+                        sortOrder = s.optInt("sortOrder", i),
+                    )
+                )
+            }
+        }
+        val heroAds = HeroAdConfig(
+            displayMode = HeroDisplayMode.fromString(heroObj?.optString("displayMode")),
+            mixInterval = (heroObj?.optInt("mixInterval", 2) ?: 2).coerceIn(1, 10),
+            unityBannerEnabled = heroObj?.optBoolean("unityBannerEnabled", false) ?: false,
+            unityPlacementId = heroObj?.optString("unityPlacementId", "BP_Banner_Android")?.trim()?.ifBlank { "BP_Banner_Android" } ?: "BP_Banner_Android",
+            slides = heroSlides.filter { it.enabled }.sortedBy { it.sortOrder },
+        )
+
         return RemoteAdConfigSnapshot(
             version = json.optInt("version", cfg.configVersion),
             effectiveTier = AdAccountTier.fromString(json.optString("effectiveTier", "GUEST")),
@@ -229,6 +259,7 @@ class RemoteAdConfigRepository(context: Context) {
             expiresAtMs = json.optLong("expiresAtMs", 0L),
             country = country,
             countryRule = countryRule,
+            heroAds = heroAds,
             fetchedAtMs = fetchedAtMs,
         )
     }

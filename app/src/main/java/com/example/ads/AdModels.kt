@@ -148,6 +148,39 @@ data class AdUnityNetworkConfig(
     val bannerPlacement: String = "",
 )
 
+enum class HeroDisplayMode {
+    CONTENT_ONLY,
+    MIXED,
+    ADS_ONLY;
+
+    companion object {
+        fun fromString(raw: String?): HeroDisplayMode = when (raw?.trim()?.uppercase()) {
+            "MIXED" -> MIXED
+            "ADS_ONLY" -> ADS_ONLY
+            else -> CONTENT_ONLY
+        }
+    }
+}
+
+data class HeroAdSlide(
+    val id: String,
+    val title: String = "",
+    val subtitle: String = "",
+    val badgeText: String = "SPONSORED",
+    val imageUrl: String,
+    val clickUrl: String = "",
+    val enabled: Boolean = true,
+    val sortOrder: Int = 0,
+)
+
+data class HeroAdConfig(
+    val displayMode: HeroDisplayMode = HeroDisplayMode.CONTENT_ONLY,
+    val mixInterval: Int = 2,
+    val unityBannerEnabled: Boolean = false,
+    val unityPlacementId: String = "BP_Banner_Android",
+    val slides: List<HeroAdSlide> = emptyList(),
+)
+
 data class RemoteAdConfigSnapshot(
     val version: Int = 1,
     val effectiveTier: AdAccountTier = AdAccountTier.GUEST,
@@ -161,6 +194,7 @@ data class RemoteAdConfigSnapshot(
     val expiresAtMs: Long = 0L,
     val country: String = "DEFAULT",
     val countryRule: AdCountryRule? = null,
+    val heroAds: HeroAdConfig = HeroAdConfig(),
     val fetchedAtMs: Long = 0L,
 )
 
