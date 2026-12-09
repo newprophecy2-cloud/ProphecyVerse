@@ -1,0 +1,985 @@
+package com.example.feature.musicsports.presentation
+
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.example.ads.AdFormatRenderer
+import com.example.ads.HeroUnityBannerView
+import com.example.feature.musicsports.data.*
+import com.example.feature.musicsports.playback.MusicPlayerUiState
+import com.example.feature.musicsports.playback.MusicRepeatMode
+import com.example.ui.theme.LocalAppThemePalette
+
+@Composable
+fun MusicSectionScreen(
+    vm: MusicSportsViewModel,
+    playerState: MusicPlayerUiState,
+    config: MusicSportsConfig,
+    showBannerAd: Boolean,
+) {
+    val palette = LocalAppThemePalette.current
+    val tab by vm.musicTab.collectAsState()
+    val home by vm.musicHome.collectAsState()
+    val loading by vm.musicLoading.collectAsState()
+    val offline by vm.musicOffline.collectAsState()
+    val error by vm.musicError.collectAsState()
+    val liked by vm.likedTracks.collectAsState()
+    val recent by vm.recentlyPlayed.collectAsState()
+    val localTracks by vm.localTracks.collectAsState()
+    val artistDetail by vm.selectedArtistDetail.collectAsState()
+    val albumDetail by vm.selectedAlbumDetail.collectAsState()
+    val playlistDetail by vm.selectedPlaylistDetail.collectAsState()
+
+    if (config.musicMaintenance || !config.musicEnabled) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = "Music is currently undergoing maintenance.",
+                color = palette.textSecondary,
+                fontSize = 14.sp
+            )
+        }
+        return
+    }
+
+    // Detail overlays (Artist / Album / Playlist)
+    if (artistDetail != null) {
+        val (artist, tracks) = artistDetail!!
+        MusicCollectionDetailView(
+            title = artist.name,
+            subtitle = if (artist.fans > 0) "${artist.fans} fans" else "Artist",
+            artworkUrl = artist.artworkUrl,
+            tracks = tracks,
+            likedIds = liked.map { it.id }.toSet(),
+            onBack = { vm.closeMusicDetails() },
+            onPlayTrack = { t -> vm.playTrackFromList(t, tracks) },
+            onToggleLike = { t -> vm.toggleLike(t) },
+        )
+        return
+    }
+    if (albumDetail != null) {
+        val (album, tracks) = albumDetail!!
+        MusicCollectionDetailView(
+            title = album.title,
+            subtitle = album.artistName,
+            artworkUrl = album.artworkUrl,
+            tracks = tracks,
+            likedIds = liked.map { it.id }.toSet(),
+            onBack = { vm.closeMusicDetails() },
+            onPlayTrack = { t -> vm.playTrackFromList(t, tracks) },
+            onToggleLike = { t -> vm.toggleLike(t) },
+        )
+        return
+    }
+    if (playlistDetail != null) {
+        val (pl, tracks) = playlistDetail!!
+        MusicCollectionDetailView(
+            title = pl.title,
+            subtitle = "${tracks.size} tracks",
+            artworkUrl = pl.artworkUrl,
+            tracks = tracks,
+            likedIds = liked.map { it.id }.toSet(),
+            onBack = { vm.closeMusicDetails() },
+            onPlayTrack = { t -> vm.playTrackFromList(t, tracks) },
+            onToggleLike = { t -> vm.toggleLike(t) },
+        )
+        return
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Music Sub-tabs: Home | Explore | Search | Library
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                MusicSubTab.HOME to "Home",
+                MusicSubTab.EXPLORE to "Explore",
+                MusicSubTab.SEARCH to "Search",
+                MusicSubTab.LIBRARY to "Library",
+            ).forEach { (id, label) ->
+                val active = tab == id
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = if (active) palette.brand else palette.surfaceCard,
+                    border = BorderStroke(0.5.dp, if (active) palette.brandBright else palette.border),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { vm.selectMusicTab(id) }
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (active) Color.White else palette.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        if (offline) {
+            Surface(
+                color = Color(0xFF3A2A10),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = "Offline mode — showing cached metadata & local audio",
+                    color = Color(0xFFFFD166),
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        when (tab) {
+            MusicSubTab.HOME -> {
+                if (loading && home.trending.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = palette.brand)
+                    }
+                } else if (error != null && home.trending.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(text = error ?: "Error", color = palette.textSecondary, fontSize = 13.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(onClick = { vm.loadMusicHome() }) { Text("Retry") }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = 90.dp)
+                    ) {
+                        if (recent.isNotEmpty()) {
+                            item {
+                                MusicSectionHeader("Recently Played")
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(recent, key = { "rec_${it.id}" }) { track ->
+                                        MusicSquareCard(track) { vm.playTrackFromList(track, recent) }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (home.trending.isNotEmpty()) {
+                            item {
+                                MusicSectionHeader("Trending Songs")
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(home.trending, key = { "tr_${it.id}" }) { track ->
+                                        MusicSquareCard(track) { vm.playTrackFromList(track, home.trending) }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (showBannerAd && !playerState.isPlaying) {
+                            item {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    HeroUnityBannerView(unityPlacementId = config.ads.bannerPlacementId)
+                                }
+                            }
+                        }
+
+                        if (home.artists.isNotEmpty()) {
+                            item {
+                                MusicSectionHeader("Popular Artists")
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    items(home.artists, key = { it.id }) { artist ->
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(86.dp)
+                                                .clickable { vm.openArtist(artist.id) }
+                                        ) {
+                                            AsyncImage(
+                                                model = artist.artworkUrl,
+                                                contentDescription = artist.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(76.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.surfaceCard)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = artist.name,
+                                                color = palette.textPrimary,
+                                                fontSize = 11.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (home.albums.isNotEmpty()) {
+                            item {
+                                MusicSectionHeader("Popular Albums")
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(home.albums, key = { it.id }) { album ->
+                                        Column(
+                                            modifier = Modifier
+                                                .width(124.dp)
+                                                .clickable { vm.openAlbum(album.id) }
+                                        ) {
+                                            AsyncImage(
+                                                model = album.artworkUrl,
+                                                contentDescription = album.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(124.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(palette.surfaceCard)
+                                            )
+                                            Spacer(modifier = Modifier.height(5.dp))
+                                            Text(
+                                                text = album.title,
+                                                color = palette.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = album.artistName,
+                                                color = palette.textSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (home.playlists.isNotEmpty()) {
+                            item {
+                                MusicSectionHeader("Featured Playlists")
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(home.playlists, key = { it.id }) { pl ->
+                                        Column(
+                                            modifier = Modifier
+                                                .width(124.dp)
+                                                .clickable { vm.openPlaylist(pl.id) }
+                                        ) {
+                                            AsyncImage(
+                                                model = pl.artworkUrl,
+                                                contentDescription = pl.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(124.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(palette.surfaceCard)
+                                            )
+                                            Spacer(modifier = Modifier.height(5.dp))
+                                            Text(
+                                                text = pl.title,
+                                                color = palette.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        items(home.sections, key = { it.id }) { section ->
+                            MusicSectionHeader(section.title)
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(section.tracks, key = { "${section.id}_${it.id}" }) { track ->
+                                    MusicSquareCard(track) { vm.playTrackFromList(track, section.tracks) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            MusicSubTab.EXPLORE -> {
+                val categories = listOf(
+                    "Trending" to "top hits",
+                    "Anime OST" to "anime ost",
+                    "J-Pop" to "j-pop",
+                    "K-Pop" to "k-pop",
+                    "Bollywood" to "bollywood",
+                    "Bangla Music" to "bangla song",
+                    "English Music" to "english pop",
+                    "Instrumental" to "instrumental piano",
+                    "Soundtracks" to "movie soundtrack",
+                )
+                var selectedCat by remember { mutableStateOf(categories.first().first) }
+                val searchTracks by vm.searchTracks.collectAsState()
+                val searchLoading by vm.searchLoading.collectAsState()
+
+                LaunchedEffect(selectedCat) {
+                    val query = categories.firstOrNull { it.first == selectedCat }?.second ?: selectedCat
+                    vm.onMusicSearchChange(query)
+                }
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(categories) { (label, _) ->
+                            val sel = label == selectedCat
+                            FilterChip(
+                                selected = sel,
+                                onClick = { selectedCat = label },
+                                label = { Text(label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+                    if (searchLoading) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = palette.brand)
+                        }
+                    } else {
+                        LazyColumn(contentPadding = PaddingValues(bottom = 90.dp)) {
+                            items(searchTracks, key = { "exp_${it.id}" }) { t ->
+                                MusicTrackRow(
+                                    track = t,
+                                    isLiked = liked.any { it.id == t.id },
+                                    onPlay = { vm.playTrackFromList(t, searchTracks) },
+                                    onLike = { vm.toggleLike(t) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            MusicSubTab.SEARCH -> {
+                val q by vm.searchQuery.collectAsState()
+                val tracks by vm.searchTracks.collectAsState()
+                val artists by vm.searchArtists.collectAsState()
+                val albums by vm.searchAlbums.collectAsState()
+                val sLoading by vm.searchLoading.collectAsState()
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    OutlinedTextField(
+                        value = q,
+                        onValueChange = { vm.onMusicSearchChange(it) },
+                        placeholder = { Text("Search songs, artists, albums, Anime OST...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    if (sLoading) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = palette.brand)
+                    }
+                    LazyColumn(contentPadding = PaddingValues(bottom = 90.dp)) {
+                        if (artists.isNotEmpty()) {
+                            item { MusicSectionHeader("Artists") }
+                            item {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(artists, key = { it.id }) { a ->
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .width(80.dp)
+                                                .clickable { vm.openArtist(a.id) }
+                                        ) {
+                                            AsyncImage(
+                                                model = a.artworkUrl,
+                                                contentDescription = a.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(64.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.surfaceCard)
+                                            )
+                                            Text(a.name, color = palette.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (albums.isNotEmpty()) {
+                            item { MusicSectionHeader("Albums") }
+                            item {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    items(albums, key = { it.id }) { al ->
+                                        Column(
+                                            modifier = Modifier
+                                                .width(105.dp)
+                                                .clickable { vm.openAlbum(al.id) }
+                                        ) {
+                                            AsyncImage(
+                                                model = al.artworkUrl,
+                                                contentDescription = al.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(105.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(palette.surfaceCard)
+                                            )
+                                            Text(al.title, color = palette.textPrimary, fontSize = 11.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        items(tracks, key = { "sr_${it.id}" }) { t ->
+                            MusicTrackRow(
+                                track = t,
+                                isLiked = liked.any { it.id == t.id },
+                                onPlay = { vm.playTrackFromList(t, tracks) },
+                                onLike = { vm.toggleLike(t) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            MusicSubTab.LIBRARY -> {
+                val permLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) vm.scanLocalMusic()
+                }
+                LazyColumn(contentPadding = PaddingValues(bottom = 90.dp)) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Local Device Music (${localTracks.size})", color = palette.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            OutlinedButton(onClick = {
+                                val perm = if (Build.VERSION.SDK_INT >= 33) {
+                                    Manifest.permission.READ_MEDIA_AUDIO
+                                } else {
+                                    Manifest.permission.READ_EXTERNAL_STORAGE
+                                }
+                                permLauncher.launch(perm)
+                            }) {
+                                Text("Scan Device", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    items(localTracks, key = { it.id }) { t ->
+                        MusicTrackRow(
+                            track = t,
+                            isLiked = liked.any { it.id == t.id },
+                            onPlay = { vm.playTrackFromList(t, localTracks) },
+                            onLike = { vm.toggleLike(t) },
+                        )
+                    }
+                    item { MusicSectionHeader("Liked Songs (${liked.size})") }
+                    if (liked.isEmpty()) {
+                        item {
+                            Text(
+                                "No liked songs yet. Tap the heart on any track.",
+                                color = palette.textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                    } else {
+                        items(liked, key = { "lk_${it.id}" }) { t ->
+                            MusicTrackRow(
+                                track = t,
+                                isLiked = true,
+                                onPlay = { vm.playTrackFromList(t, liked) },
+                                onLike = { vm.toggleLike(t) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MusicSectionHeader(title: String) {
+    val palette = LocalAppThemePalette.current
+    Text(
+        text = title,
+        color = palette.textPrimary,
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+    )
+}
+
+@Composable
+private fun MusicSquareCard(track: MusicTrack, onClick: () -> Unit) {
+    val palette = LocalAppThemePalette.current
+    Column(
+        modifier = Modifier
+            .width(126.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box {
+            AsyncImage(
+                model = track.artworkUrl,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(126.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceCard)
+            )
+            val badge = when (track.playbackType) {
+                PlaybackCapabilityType.FULL_LOCAL -> "LOCAL"
+                PlaybackCapabilityType.PREVIEW_ONLY -> "30s"
+                PlaybackCapabilityType.UNAVAILABLE -> "N/A"
+                else -> null
+            }
+            if (badge != null) {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = badge,
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = track.title,
+            color = palette.textPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = track.artistName,
+            color = palette.textSecondary,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun MusicTrackRow(
+    track: MusicTrack,
+    isLiked: Boolean,
+    onPlay: () -> Unit,
+    onLike: () -> Unit,
+) {
+    val palette = LocalAppThemePalette.current
+    val playable = track.playbackType != PlaybackCapabilityType.UNAVAILABLE &&
+        track.playbackType != PlaybackCapabilityType.SUBSCRIPTION_REQUIRED &&
+        track.playbackType != PlaybackCapabilityType.REGION_RESTRICTED
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = playable, onClick = onPlay)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AsyncImage(
+            model = track.artworkUrl,
+            contentDescription = track.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(50.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(palette.surfaceCard)
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                color = if (playable) palette.textPrimary else palette.textSecondary,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${track.artistName} • ${
+                    when (track.playbackType) {
+                        PlaybackCapabilityType.FULL_LOCAL -> "Local"
+                        PlaybackCapabilityType.PREVIEW_ONLY -> "30s Preview"
+                        PlaybackCapabilityType.SUBSCRIPTION_REQUIRED -> "Subscription Required"
+                        PlaybackCapabilityType.REGION_RESTRICTED -> "Region Restricted"
+                        PlaybackCapabilityType.UNAVAILABLE -> "Unavailable"
+                        else -> "Stream"
+                    }
+                }",
+                color = palette.textSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onLike) {
+            Icon(
+                imageVector = if (isLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = "Like",
+                tint = if (isLiked) palette.brand else palette.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun MusicCollectionDetailView(
+    title: String,
+    subtitle: String,
+    artworkUrl: String,
+    tracks: List<MusicTrack>,
+    likedIds: Set<String>,
+    onBack: () -> Unit,
+    onPlayTrack: (MusicTrack) -> Unit,
+    onToggleLike: (MusicTrack) -> Unit,
+) {
+    val palette = LocalAppThemePalette.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 90.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = palette.textPrimary)
+                }
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceCard)
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(title, color = palette.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 2)
+                    Text(subtitle, color = palette.textSecondary, fontSize = 12.sp)
+                }
+            }
+        }
+        items(tracks, key = { "col_${it.id}" }) { t ->
+            MusicTrackRow(
+                track = t,
+                isLiked = likedIds.contains(t.id),
+                onPlay = { onPlayTrack(t) },
+                onLike = { onToggleLike(t) },
+            )
+        }
+    }
+}
+
+@Composable
+fun MusicMiniPlayer(
+    state: MusicPlayerUiState,
+    onOpenNowPlaying: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+) {
+    val track = state.currentTrack ?: return
+    val palette = LocalAppThemePalette.current
+    Surface(
+        color = palette.surfaceCard,
+        tonalElevation = 4.dp,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(0.5.dp, palette.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clickable(onClick = onOpenNowPlaying)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AsyncImage(
+                model = track.artworkUrl,
+                contentDescription = track.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(track.title, color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(track.artistName, color = palette.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = onTogglePlayPause) {
+                Icon(
+                    imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = "Play/Pause",
+                    tint = palette.textPrimary
+                )
+            }
+            IconButton(onClick = onNext) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = palette.textPrimary)
+            }
+        }
+    }
+}
+
+@Composable
+fun MusicNowPlayingScreen(
+    vm: MusicSportsViewModel,
+    state: MusicPlayerUiState,
+    onClose: () -> Unit,
+) {
+    val palette = LocalAppThemePalette.current
+    val track = state.currentTrack ?: return
+    val lyrics by vm.currentLyrics.collectAsState()
+    var showLyrics by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+
+    LaunchedEffect(track.id) {
+        vm.refreshLyricsForCurrentTrack()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(listOf(Color(0xFF1A2230), palette.background))
+            )
+            .padding(16.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Close", tint = Color.White)
+                }
+                Text(
+                    text = if (track.isPreview) "NOW PLAYING (30s PREVIEW)" else "NOW PLAYING",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Row {
+                    IconButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
+                        Icon(Icons.Default.Lyrics, contentDescription = "Lyrics", tint = if (showLyrics) palette.brandBright else Color.White)
+                    }
+                    IconButton(onClick = { showQueue = !showQueue; showLyrics = false }) {
+                        Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Queue", tint = if (showQueue) palette.brandBright else Color.White)
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                when {
+                    showLyrics -> {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Text(
+                                    text = lyrics.plain ?: lyrics.synced ?: "Lyrics are not available for this track.",
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 14.sp,
+                                    lineHeight = 22.sp
+                                )
+                            }
+                        }
+                    }
+                    showQueue -> {
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            itemsIndexed(state.queue) { idx, qTrack ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { vm.playbackController.playQueue(state.queue, idx) }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. ${qTrack.title} — ${qTrack.artistName}",
+                                        color = if (idx == state.currentIndex) palette.brandBright else Color.White,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (idx != state.currentIndex) {
+                                        IconButton(onClick = { vm.playbackController.removeFromQueue(idx) }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Remove", tint = palette.textSecondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        AsyncImage(
+                            model = track.artworkUrl,
+                            contentDescription = track.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(280.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.surfaceCard)
+                        )
+                    }
+                }
+            }
+
+            Text(track.title, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = listOf(track.artistName, track.albumTitle).filter { it.isNotBlank() }.joinToString(" • "),
+                color = palette.textSecondary,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            val maxDur = state.durationMs.coerceAtLeast(1L).toFloat()
+            Slider(
+                value = state.positionMs.coerceIn(0L, state.durationMs.coerceAtLeast(1L)).toFloat(),
+                onValueChange = { vm.playbackController.seekTo(it.toLong()) },
+                valueRange = 0f..maxDur,
+                colors = SliderDefaults.colors(thumbColor = palette.brandBright, activeTrackColor = palette.brand)
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatTimeMs(state.positionMs), color = palette.textSecondary, fontSize = 11.sp)
+                Text(formatTimeMs(state.durationMs), color = palette.textSecondary, fontSize = 11.sp)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { vm.playbackController.toggleShuffle() }) {
+                    Icon(Icons.Default.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffleEnabled) palette.brandBright else palette.textSecondary)
+                }
+                IconButton(onClick = { vm.playbackController.previous() }) {
+                    Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+                FloatingActionButton(
+                    onClick = { vm.playbackController.togglePlayPause() },
+                    containerColor = palette.brand,
+                    contentColor = Color.White
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = "Play/Pause",
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                IconButton(onClick = { vm.playbackController.next() }) {
+                    Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(34.dp))
+                }
+                IconButton(onClick = { vm.playbackController.cycleRepeatMode() }) {
+                    Icon(
+                        imageVector = if (state.repeatMode == MusicRepeatMode.ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (state.repeatMode != MusicRepeatMode.OFF) palette.brandBright else palette.textSecondary
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatTimeMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val m = totalSec / 60L
+    val s = totalSec % 60L
+    return "%d:%02d".format(m, s)
+}

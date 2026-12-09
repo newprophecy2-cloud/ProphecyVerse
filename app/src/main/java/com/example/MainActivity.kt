@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.HorizontalDivider
@@ -555,6 +556,10 @@ fun MainAppNav(
                 )
             }
 
+            composable(Screen.MusicSports.route) {
+                com.example.feature.musicsports.presentation.MusicSportsScreen()
+            }
+
             composable(
                 route = Screen.OriginalDetail.route,
                 arguments = listOf(navArgument("productionId") { type = NavType.StringType })
@@ -850,6 +855,7 @@ fun BottomNavBar(
     val items = listOf(
         NavigationItem(Screen.Home.route, "Home", Icons.Default.Explore),
         NavigationItem(Screen.Originals.route, "Originals", Icons.Default.Movie),
+        NavigationItem(Screen.MusicSports.route, "Music & Sports", Icons.Default.MusicNote),
         NavigationItem(Screen.Search.route, "Search", Icons.Default.Search),
         NavigationItem(Screen.Downloads.route, "Downloads", Icons.Default.Download),
         NavigationItem(Screen.History.route, "History", Icons.Default.History),

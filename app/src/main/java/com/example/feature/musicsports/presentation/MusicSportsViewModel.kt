@@ -1,0 +1,303 @@
+package com.example.feature.musicsports.presentation
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.feature.musicsports.ads.MusicSportsAdController
+import com.example.feature.musicsports.data.*
+import com.example.feature.musicsports.playback.MusicPlaybackController
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+enum class MusicSportsRootTab { MUSIC, SPORTS }
+enum class MusicSubTab { HOME, EXPLORE, SEARCH, LIBRARY }
+enum class SportsSubTab { LIVE, UPCOMING, RESULTS, FAVORITES }
+
+class MusicSportsViewModel(application: Application) : AndroidViewModel(application) {
+
+    val repository = MusicSportsRepository(application)
+    val playbackController = MusicPlaybackController.getInstance(application)
+    val adController = MusicSportsAdController(application)
+
+    private val _rootTab = MutableStateFlow(MusicSportsRootTab.MUSIC)
+    val rootTab: StateFlow<MusicSportsRootTab> = _rootTab.asStateFlow()
+
+    private val _musicTab = MutableStateFlow(MusicSubTab.HOME)
+    val musicTab: StateFlow<MusicSubTab> = _musicTab.asStateFlow()
+
+    private val _sportsTab = MutableStateFlow(SportsSubTab.LIVE)
+    val sportsTab: StateFlow<SportsSubTab> = _sportsTab.asStateFlow()
+
+    private val _config = MutableStateFlow(MusicSportsConfig())
+    val config: StateFlow<MusicSportsConfig> = _config.asStateFlow()
+
+    // Music States
+    private val _musicHome = MutableStateFlow(MusicHomeData())
+    val musicHome: StateFlow<MusicHomeData> = _musicHome.asStateFlow()
+
+    private val _musicLoading = MutableStateFlow(false)
+    val musicLoading: StateFlow<Boolean> = _musicLoading.asStateFlow()
+
+    private val _musicOffline = MutableStateFlow(false)
+    val musicOffline: StateFlow<Boolean> = _musicOffline.asStateFlow()
+
+    private val _musicError = MutableStateFlow<String?>(null)
+    val musicError: StateFlow<String?> = _musicError.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
+    val searchTracks: StateFlow<List<MusicTrack>> = _searchTracks.asStateFlow()
+
+    private val _searchArtists = MutableStateFlow<List<MusicArtist>>(emptyList())
+    val searchArtists: StateFlow<List<MusicArtist>> = _searchArtists.asStateFlow()
+
+    private val _searchAlbums = MutableStateFlow<List<MusicAlbum>>(emptyList())
+    val searchAlbums: StateFlow<List<MusicAlbum>> = _searchAlbums.asStateFlow()
+
+    private val _searchLoading = MutableStateFlow(false)
+    val searchLoading: StateFlow<Boolean> = _searchLoading.asStateFlow()
+
+    private val _likedTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
+    val likedTracks: StateFlow<List<MusicTrack>> = _likedTracks.asStateFlow()
+
+    private val _recentlyPlayed = MutableStateFlow<List<MusicTrack>>(emptyList())
+    val recentlyPlayed: StateFlow<List<MusicTrack>> = _recentlyPlayed.asStateFlow()
+
+    private val _localTracks = MutableStateFlow<List<MusicTrack>>(emptyList())
+    val localTracks: StateFlow<List<MusicTrack>> = _localTracks.asStateFlow()
+
+    private val _currentLyrics = MutableStateFlow(MusicLyrics())
+    val currentLyrics: StateFlow<MusicLyrics> = _currentLyrics.asStateFlow()
+
+    // Detail overlays (Artist / Album / Playlist)
+    private val _selectedArtistDetail = MutableStateFlow<Pair<MusicArtist, List<MusicTrack>>?>(null)
+    val selectedArtistDetail: StateFlow<Pair<MusicArtist, List<MusicTrack>>?> = _selectedArtistDetail.asStateFlow()
+
+    private val _selectedAlbumDetail = MutableStateFlow<Pair<MusicAlbum, List<MusicTrack>>?>(null)
+    val selectedAlbumDetail: StateFlow<Pair<MusicAlbum, List<MusicTrack>>?> = _selectedAlbumDetail.asStateFlow()
+
+    private val _selectedPlaylistDetail = MutableStateFlow<Pair<MusicPlaylist, List<MusicTrack>>?>(null)
+    val selectedPlaylistDetail: StateFlow<Pair<MusicPlaylist, List<MusicTrack>>?> = _selectedPlaylistDetail.asStateFlow()
+
+    private val _nowPlayingOpen = MutableStateFlow(false)
+    val nowPlayingOpen: StateFlow<Boolean> = _nowPlayingOpen.asStateFlow()
+
+    // Sports States
+    private val _selectedSport = MutableStateFlow("All")
+    val selectedSport: StateFlow<String> = _selectedSport.asStateFlow()
+
+    private val _sportsHome = MutableStateFlow(SportsHomeData())
+    val sportsHome: StateFlow<SportsHomeData> = _sportsHome.asStateFlow()
+
+    private val _sportsLoading = MutableStateFlow(false)
+    val sportsLoading: StateFlow<Boolean> = _sportsLoading.asStateFlow()
+
+    private val _sportsOffline = MutableStateFlow(false)
+    val sportsOffline: StateFlow<Boolean> = _sportsOffline.asStateFlow()
+
+    private val _sportsError = MutableStateFlow<String?>(null)
+    val sportsError: StateFlow<String?> = _sportsError.asStateFlow()
+
+    private val _favoriteTeams = MutableStateFlow<List<SportsTeam>>(emptyList())
+    val favoriteTeams: StateFlow<List<SportsTeam>> = _favoriteTeams.asStateFlow()
+
+    private val _teamSearchResults = MutableStateFlow<List<SportsTeam>>(emptyList())
+    val teamSearchResults: StateFlow<List<SportsTeam>> = _teamSearchResults.asStateFlow()
+
+    private val _selectedMatchDetail = MutableStateFlow<MatchDetailData?>(null)
+    val selectedMatchDetail: StateFlow<MatchDetailData?> = _selectedMatchDetail.asStateFlow()
+
+    private val _selectedMatchVideo = MutableStateFlow<SportsVideoInfo?>(null)
+    val selectedMatchVideo: StateFlow<SportsVideoInfo?> = _selectedMatchVideo.asStateFlow()
+
+    private val _isSportsVideoPlaying = MutableStateFlow(false)
+    val isSportsVideoPlaying: StateFlow<Boolean> = _isSportsVideoPlaying.asStateFlow()
+
+    private var searchJob: Job? = null
+
+    init {
+        _likedTracks.value = repository.getLikedTracks()
+        _favoriteTeams.value = repository.getFavoriteTeams()
+        refreshAll()
+    }
+
+    fun selectRootTab(tab: MusicSportsRootTab) { _rootTab.value = tab }
+    fun selectMusicTab(tab: MusicSubTab) { _musicTab.value = tab }
+    fun selectSportsTab(tab: SportsSubTab) { _sportsTab.value = tab }
+    fun setNowPlayingOpen(open: Boolean) { _nowPlayingOpen.value = open }
+    fun setSportsVideoPlaying(playing: Boolean) { _isSportsVideoPlaying.value = playing }
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            _config.value = repository.fetchConfig()
+        }
+        loadMusicHome()
+        loadSportsHome()
+    }
+
+    fun loadMusicHome() {
+        viewModelScope.launch {
+            _musicLoading.value = true
+            _musicError.value = null
+            repository.fetchMusicHome().onSuccess { (data, offline) ->
+                _musicHome.value = data
+                _musicOffline.value = offline
+            }.onFailure { err ->
+                _musicError.value = err.message ?: "Failed to load music."
+            }
+            _musicLoading.value = false
+        }
+    }
+
+    fun onMusicSearchChange(q: String) {
+        _searchQuery.value = q
+        searchJob?.cancel()
+        if (q.isBlank()) {
+            _searchTracks.value = emptyList()
+            _searchArtists.value = emptyList()
+            _searchAlbums.value = emptyList()
+            return
+        }
+        searchJob = viewModelScope.launch {
+            delay(350L)
+            _searchLoading.value = true
+            repository.searchMusic(q).onSuccess { (t, a, al) ->
+                _searchTracks.value = t
+                _searchArtists.value = a
+                _searchAlbums.value = al
+            }
+            _searchLoading.value = false
+        }
+    }
+
+    fun playTrackFromList(track: MusicTrack, list: List<MusicTrack>) {
+        if (track.playbackType == PlaybackCapabilityType.UNAVAILABLE ||
+            track.playbackType == PlaybackCapabilityType.SUBSCRIPTION_REQUIRED ||
+            track.playbackType == PlaybackCapabilityType.REGION_RESTRICTED
+        ) {
+            return
+        }
+        viewModelScope.launch {
+            val resolvedUrl = repository.resolveAuthorizedPlaybackUrl(track).getOrNull() ?: track.streamUrl
+            if (resolvedUrl.isBlank()) return@launch
+            val updatedList = list.map {
+                if (it.id == track.id) it.copy(streamUrl = resolvedUrl) else it
+            }.filter { it.streamUrl.isNotBlank() }
+            val startIdx = updatedList.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+            playbackController.playQueue(updatedList, startIdx)
+            val rec = _recentlyPlayed.value.toMutableList()
+            rec.removeAll { it.id == track.id }
+            rec.add(0, track)
+            _recentlyPlayed.value = rec.take(25)
+
+            if (!track.id.startsWith("local_")) {
+                val (_, lyrics) = repository.fetchTrackDetailsAndLyrics(track.id)
+                _currentLyrics.value = lyrics
+            } else {
+                _currentLyrics.value = MusicLyrics()
+            }
+        }
+    }
+
+    fun refreshLyricsForCurrentTrack() {
+        val cur = playbackController.state.value.currentTrack ?: return
+        if (cur.id.startsWith("local_")) {
+            _currentLyrics.value = MusicLyrics()
+            return
+        }
+        viewModelScope.launch {
+            val (_, lyrics) = repository.fetchTrackDetailsAndLyrics(cur.id)
+            _currentLyrics.value = lyrics
+        }
+    }
+
+    fun toggleLike(track: MusicTrack) {
+        _likedTracks.value = repository.toggleLikeTrack(track)
+    }
+
+    fun scanLocalMusic() {
+        viewModelScope.launch {
+            _localTracks.value = repository.loadLocalDeviceTracks()
+        }
+    }
+
+    fun openArtist(artistId: String) {
+        viewModelScope.launch {
+            repository.fetchArtist(artistId).onSuccess { _selectedArtistDetail.value = it }
+        }
+    }
+
+    fun openAlbum(albumId: String) {
+        viewModelScope.launch {
+            repository.fetchAlbum(albumId).onSuccess { _selectedAlbumDetail.value = it }
+        }
+    }
+
+    fun openPlaylist(playlistId: String) {
+        viewModelScope.launch {
+            repository.fetchPlaylist(playlistId).onSuccess { _selectedPlaylistDetail.value = it }
+        }
+    }
+
+    fun closeMusicDetails() {
+        _selectedArtistDetail.value = null
+        _selectedAlbumDetail.value = null
+        _selectedPlaylistDetail.value = null
+    }
+
+    // ==================== SPORTS ====================
+
+    fun selectSport(sport: String) {
+        _selectedSport.value = sport
+        loadSportsHome(sport)
+    }
+
+    fun loadSportsHome(sportFilter: String = _selectedSport.value) {
+        viewModelScope.launch {
+            _sportsLoading.value = true
+            _sportsError.value = null
+            repository.fetchSportsHome(sportFilter).onSuccess { (data, offline) ->
+                _sportsHome.value = data
+                _sportsOffline.value = offline
+            }.onFailure { err ->
+                _sportsError.value = err.message ?: "Failed to load sports."
+            }
+            _sportsLoading.value = false
+        }
+    }
+
+    fun searchTeams(query: String) {
+        viewModelScope.launch {
+            _teamSearchResults.value = repository.searchTeams(query)
+        }
+    }
+
+    fun toggleFavoriteTeam(team: SportsTeam) {
+        _favoriteTeams.value = repository.toggleFavoriteTeam(team)
+    }
+
+    fun openMatch(match: SportsMatch) {
+        viewModelScope.launch {
+            _selectedMatchDetail.value = MatchDetailData(match = match)
+            _selectedMatchVideo.value = null
+            launch {
+                repository.fetchMatchDetails(match.id).onSuccess { _selectedMatchDetail.value = it }
+            }
+            launch {
+                _selectedMatchVideo.value = repository.fetchMatchVideo(match.id)
+            }
+        }
+    }
+
+    fun closeMatch() {
+        _selectedMatchDetail.value = null
+        _selectedMatchVideo.value = null
+        _isSportsVideoPlaying.value = false
+    }
+}
