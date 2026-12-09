@@ -3,10 +3,13 @@ package com.example.ads
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.view.Gravity
+import android.widget.FrameLayout
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -20,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.unity3d.services.banners.BannerView
+import kotlin.math.roundToInt
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -73,6 +77,7 @@ private fun BannerAdSlot(
     modifier: Modifier = Modifier,
 ) {
     var failed by remember(placementId, unityPlacementId) { mutableStateOf(false) }
+    var loaded by remember(placementId, unityPlacementId) { mutableStateOf(false) }
     if (failed) return
 
     var adViewRef by remember(placementId, unityPlacementId) { mutableStateOf<BannerView?>(null) }
@@ -87,23 +92,43 @@ private fun BannerAdSlot(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .padding(vertical = if (loaded) 6.dp else 0.dp),
         contentAlignment = Alignment.Center,
     ) {
         AndroidView(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-            factory = {
-                globalAdManager.unityAdsManager.createBannerAdView(
+                .width(320.dp)
+                .height(if (loaded) 50.dp else 1.dp),
+            factory = { ctx ->
+                val density = ctx.resources.displayMetrics.density
+                val wPx = (320f * density).roundToInt()
+                val hPx = (50f * density).roundToInt()
+                val container = FrameLayout(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(wPx, hPx, Gravity.CENTER)
+                }
+                val banner = globalAdManager.unityAdsManager.createBannerAdView(
                     activity = activity,
                     gameId = gameId,
                     placementId = placementId,
                     unityPlacementId = unityPlacementId,
                     testMode = testMode,
-                    onLoaded = {},
+                    onLoaded = {
+                        loaded = true
+                        container.post {
+                            adViewRef?.requestLayout()
+                            container.requestLayout()
+                        }
+                    },
                     onFailed = { failed = true },
-                ).also { adViewRef = it }
+                )
+                adViewRef = banner
+                container.addView(banner, FrameLayout.LayoutParams(wPx, hPx, Gravity.CENTER))
+                container
+            },
+            update = { container ->
+                if (loaded) {
+                    container.requestLayout()
+                }
             },
         )
     }
