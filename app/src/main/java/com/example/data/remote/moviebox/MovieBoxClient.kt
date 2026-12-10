@@ -102,6 +102,12 @@ class MovieBoxClient(
                         break
                     }
 
+                    if (status == 403 && !isWorkerAuthRejection(respResult)) {
+                        lastStatus = status
+                        safeLogW("mb_edge host=$base path=$shortPath status=403 attempt=$attempt elapsedMs=$elapsedMs")
+                        break
+                    }
+
                     if (status !in 200..299) {
                         safeLogW("mb_http host=$base path=$shortPath status=$status attempt=$attempt elapsedMs=$elapsedMs")
                         throw MovieBoxScraperException.ApiStatus(status)
@@ -126,6 +132,17 @@ class MovieBoxClient(
         }
         val detail = lastError?.let { "${it::class.simpleName}: ${it.message}" } ?: "Worker gateway unreachable"
         throw MovieBoxScraperException.Network(detail, lastError)
+    }
+
+    private fun isWorkerAuthRejection(resp: RawHttpResponse): Boolean {
+        val ct = resp.headers["Content-Type"].orEmpty()
+        if (!ct.contains("application/json", ignoreCase = true)) return false
+        val body = resp.bodyText
+        return body.contains("ATTESTATION_FAILED", ignoreCase = true) ||
+            body.contains("INVALID_TOKEN", ignoreCase = true) ||
+            body.contains("AUTH_REQUIRED", ignoreCase = true) ||
+            body.contains("SCOPE_FORBIDDEN", ignoreCase = true) ||
+            body.contains("TOKEN_REVOKED", ignoreCase = true)
     }
 
     private data class RawHttpResponse(

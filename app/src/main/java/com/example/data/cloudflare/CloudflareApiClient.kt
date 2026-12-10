@@ -15,7 +15,6 @@ import java.util.concurrent.TimeUnit
 object CloudflareApiClient {
     const val BASE_URL = "https://apiv1.prophecyverse.tech"
     private val FALLBACK_BASE_URLS = listOf(
-        "https://prophecyverse.tech",
         "https://prophecy-verse-cloud-api.newprophecy4.workers.dev"
     )
     private const val PREFS_NAME = "pv_cf_auth_prefs"

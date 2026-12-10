@@ -376,6 +376,7 @@ object NetworkModule {
     }
 
     fun evictStaleConnections() {
+        dohCache.clear()
         runCatching { sharedConnectionPool.evictAll() }
     }
 
@@ -508,26 +509,37 @@ object NetworkModule {
                 val ctx = appContext
                 if (ctx == null) {
                     android.util.Log.w("PV_ATTEST", "movieBoxOkHttpClient appContext is null for ${orig.url.encodedPath}")
+                    throw java.io.IOException("Attestation unavailable: application context not initialized")
                 }
-                val token = if (ctx != null) {
-                    kotlinx.coroutines.runBlocking {
-                        com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx)
+                val token = kotlinx.coroutines.runBlocking {
+                    com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx)
+                        ?: com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx, forceRefresh = true)
+                }
+                if (token.isNullOrBlank()) {
+                    throw java.io.IOException("Attestation failed: unable to obtain attested session token")
+                }
+                val req = orig.newBuilder()
+                    .header("Authorization", "Bearer $token")
+                    .build()
+                val resp = chain.proceed(req)
+                if (resp.code == 401 || resp.code == 403) {
+                    val ct = resp.header("Content-Type").orEmpty()
+                    val isWorkerAuthJson = resp.code == 401 || ct.contains("application/json", ignoreCase = true)
+                    if (!isWorkerAuthJson) {
+                        // Non-JSON 403 (e.g. Cloudflare edge challenge): let MovieBoxClient fail over to alternate Worker host
+                        return@addInterceptor resp
                     }
-                } else null
-                val reqBuilder = orig.newBuilder()
-                if (!token.isNullOrBlank()) {
-                    reqBuilder.header("Authorization", "Bearer $token")
-                }
-                val resp = chain.proceed(reqBuilder.build())
-                if ((resp.code == 401 || resp.code == 403) && ctx != null) {
                     resp.close()
                     com.example.data.cloudflare.CloudflareApiClient.clearAttestedSession(ctx)
                     val freshToken = kotlinx.coroutines.runBlocking {
                         com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(ctx, forceRefresh = true)
                     }
-                    val retryReq = orig.newBuilder().apply {
-                        if (!freshToken.isNullOrBlank()) header("Authorization", "Bearer $freshToken")
-                    }.build()
+                    if (freshToken.isNullOrBlank()) {
+                        throw java.io.IOException("Attestation refresh failed after HTTP ${resp.code}")
+                    }
+                    val retryReq = orig.newBuilder()
+                        .header("Authorization", "Bearer $freshToken")
+                        .build()
                     return@addInterceptor chain.proceed(retryReq)
                 }
                 resp

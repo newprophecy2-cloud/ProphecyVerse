@@ -35,8 +35,10 @@ class MovieBoxProviderTest {
 
     @Test
     fun workerFirstConfigExcludesUpstreamMovieBoxHostsAndSecrets() {
-        assertEquals(1, BackendConfig.HOST_POOL.size)
-        assertTrue(BackendConfig.HOST_POOL.first().startsWith("https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb"))
+        assertEquals(2, BackendConfig.HOST_POOL.size)
+        assertEquals("https://apiv1.prophecyverse.tech/v1/mb", BackendConfig.HOST_POOL[0])
+        assertEquals("https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb", BackendConfig.HOST_POOL[1])
+        assertFalse(BackendConfig.HOST_POOL.any { it.contains("://prophecyverse.tech") })
         assertFalse(BackendConfig.BASE_URL.contains("aoneroom.com"))
         assertFalse(BackendConfig.BASE_URL.contains("inmoviebox.com"))
     }
@@ -61,11 +63,99 @@ class MovieBoxProviderTest {
         val res = client.getHomeTabOperating()
         assertEquals(0, (res["tabId"] as? Number)?.toInt())
         assertEquals(1, observedUrls.size)
-        assertTrue(observedUrls.first().startsWith("https://prophecy-verse-cloud-api.newprophecy4.workers.dev/v1/mb/wefeed-mobile-bff/tab-operating"))
+        assertTrue(observedUrls.first().startsWith("https://apiv1.prophecyverse.tech/v1/mb/wefeed-mobile-bff/tab-operating"))
         assertFalse(observedHeaderNames.contains("x-tr-signature"))
         assertFalse(observedHeaderNames.contains("x-client-token"))
         assertFalse(observedHeaderNames.contains("x-client-build"))
         assertFalse(observedHeaderNames.contains("x-client-info"))
+    }
+
+    @Test
+    fun movieBoxClientFallsBackToWorkersDevOnPrimaryTimeoutAndEdge403() = runTest {
+        val attemptedHosts = mutableListOf<String>()
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val host = req.url.host
+            attemptedHosts.add(host)
+            if (host == "apiv1.prophecyverse.tech") {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(403)
+                    .message("Forbidden")
+                    .body("<html>Cloudflare Browser Check</html>".toResponseBody("text/html".toMediaType()))
+                    .build()
+            } else {
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"code":0,"data":{"tabId":0,"items":[]}}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+        }
+        val client = MovieBoxClient(OkHttpClient.Builder().addInterceptor(interceptor).build())
+        val res = client.getHomeTabOperating()
+        assertEquals(0, (res["tabId"] as? Number)?.toInt())
+        assertTrue(attemptedHosts.contains("apiv1.prophecyverse.tech"))
+        assertTrue(attemptedHosts.contains("prophecy-verse-cloud-api.newprophecy4.workers.dev"))
+    }
+
+    @Test
+    fun movieBoxClientFailsFastOnWorkerAttestationRejectionAndRetries500AcrossHosts() = runTest {
+        val attemptedAuthHosts = mutableListOf<String>()
+        val authFailClient = MovieBoxClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                attemptedAuthHosts.add(req.url.host)
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(403)
+                    .message("Forbidden")
+                    .header("Content-Type", "application/json")
+                    .body("""{"ok":false,"code":"ATTESTATION_FAILED"}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }.build()
+        )
+        var authEx: Throwable? = null
+        try {
+            authFailClient.getHomeTabOperating()
+        } catch (t: Throwable) {
+            authEx = t
+        }
+        assertNotNull(authEx)
+        assertEquals(listOf("apiv1.prophecyverse.tech"), attemptedAuthHosts)
+
+        val attempted500Hosts = mutableListOf<String>()
+        val fallback500Client = MovieBoxClient(
+            OkHttpClient.Builder().addInterceptor { chain ->
+                val req = chain.request()
+                attempted500Hosts.add(req.url.host)
+                if (req.url.host == "apiv1.prophecyverse.tech") {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(500)
+                        .message("Internal Server Error")
+                        .body("""{"ok":false,"code":"INTERNAL_ERROR"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"code":0,"data":{"results":[]}}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }.build()
+        )
+        val searchRes = fallback500Client.search("naruto")
+        assertNotNull(searchRes)
+        assertTrue(attempted500Hosts.contains("apiv1.prophecyverse.tech"))
+        assertTrue(attempted500Hosts.contains("prophecy-verse-cloud-api.newprophecy4.workers.dev"))
     }
 
     @Test
