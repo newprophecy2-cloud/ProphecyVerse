@@ -77,7 +77,7 @@ class MusicSportsRepository(private val appContext: Context) {
             return@withContext Result.success(track.streamUrl)
         }
         val raw = runCatching {
-            CloudflareApiClient.get(appContext, "/api/v1/music/playback/${Uri.encode(track.id)}", authenticated = false)
+            CloudflareApiClient.get(appContext, "/api/v1/music/playback/${Uri.encode(track.id)}", authenticated = true)
         }.getOrNull()
         if (raw != null && raw.optBoolean("success", false)) {
             val stream = raw.optJSONObject("data")?.optString("streamUrl", "")?.trim().orEmpty()
@@ -299,7 +299,7 @@ class MusicSportsRepository(private val appContext: Context) {
 
     suspend fun resolveStreamPlayback(streamId: String): Result<SportsStream> = withContext(Dispatchers.IO) {
         val raw = runCatching {
-            CloudflareApiClient.get(appContext, "/api/v1/sports/playback/${Uri.encode(streamId)}", authenticated = false)
+            CloudflareApiClient.get(appContext, "/api/v1/sports/playback/${Uri.encode(streamId)}", authenticated = true)
         }.getOrNull()
         val d = raw?.optJSONObject("data")
         if (raw?.optBoolean("success", false) == true && d != null) {
@@ -312,6 +312,30 @@ class MusicSportsRepository(private val appContext: Context) {
         }
         val errMsg = raw?.optJSONObject("error")?.optString("message") ?: "Unable to resolve authorized stream."
         Result.failure(IllegalStateException(errMsg))
+    }
+
+    suspend fun submitMusicRewardHeartbeat(
+        sessionId: String,
+        trackId: String,
+        activeSeconds: Int,
+        intervalIndex: Int,
+    ): Pair<Boolean, Int> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("sessionId", sessionId)
+            put("trackId", trackId)
+            put("activeSeconds", activeSeconds)
+            put("intervalIndex", intervalIndex)
+        }
+        val raw = runCatching {
+            CloudflareApiClient.post(appContext, "/api/v1/music/rewards/heartbeat", body, authenticated = true)
+        }.getOrNull() ?: return@withContext false to 0
+        if (raw.optBoolean("success", false)) {
+            val d = raw.optJSONObject("data")
+            val awarded = d?.optBoolean("awarded", false) == true
+            val pts = d?.optInt("pointsAwarded", 0) ?: 0
+            return@withContext awarded to pts
+        }
+        false to 0
     }
 
     suspend fun fetchMatchVideo(matchId: String): SportsVideoInfo = withContext(Dispatchers.IO) {

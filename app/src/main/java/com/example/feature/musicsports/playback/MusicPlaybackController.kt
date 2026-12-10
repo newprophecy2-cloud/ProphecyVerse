@@ -41,6 +41,10 @@ class MusicPlaybackController private constructor(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var controller: MediaController? = null
+    private var connectingFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    private val pendingCallbacks = mutableListOf<(MediaController) -> Unit>()
+    private var listenerAttached = false
+    private var consecutiveErrors = 0
     private var tickerJob: Job? = null
 
     private val _state = MutableStateFlow(MusicPlayerUiState())
@@ -54,19 +58,34 @@ class MusicPlaybackController private constructor(context: Context) {
             onReady(existing)
             return
         }
+        pendingCallbacks.add(onReady)
+        if (connectingFuture != null) return
         val token = SessionToken(appContext, ComponentName(appContext, MusicPlaybackService::class.java))
         val future = MediaController.Builder(appContext, token).buildAsync()
+        connectingFuture = future
         future.addListener({
-            val ctrl = runCatching { future.get() }.getOrNull() ?: return@addListener
+            connectingFuture = null
+            val ctrl = runCatching { future.get() }.getOrNull()
+            if (ctrl == null) {
+                pendingCallbacks.clear()
+                _state.value = _state.value.copy(isBuffering = false, error = "Unable to connect audio service.")
+                return@addListener
+            }
             controller = ctrl
-            attachListener(ctrl)
-            onReady(ctrl)
+            if (!listenerAttached) {
+                attachListener(ctrl)
+                listenerAttached = true
+            }
+            val callbacks = pendingCallbacks.toList()
+            pendingCallbacks.clear()
+            callbacks.forEach { it(ctrl) }
         }, MoreExecutors.directExecutor())
     }
 
     private fun attachListener(ctrl: MediaController) {
         ctrl.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) consecutiveErrors = 0
                 _state.value = _state.value.copy(isPlaying = isPlaying)
                 if (isPlaying) startTicker() else tickerJob?.cancel()
             }
@@ -91,11 +110,22 @@ class MusicPlaybackController private constructor(context: Context) {
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                _state.value = _state.value.copy(
-                    isPlaying = false,
-                    isBuffering = false,
-                    error = error.message ?: "Playback error",
-                )
+                consecutiveErrors++
+                if (consecutiveErrors <= 2 && ctrl.hasNextMediaItem()) {
+                    _state.value = _state.value.copy(
+                        isBuffering = true,
+                        error = "Stream unavailable (${error.errorCodeName}). Trying next track..."
+                    )
+                    ctrl.seekToNextMediaItem()
+                    ctrl.prepare()
+                    ctrl.play()
+                } else {
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        error = "Unable to play track (${error.errorCodeName}). Please try another track.",
+                    )
+                }
             }
         })
     }
@@ -190,6 +220,31 @@ class MusicPlaybackController private constructor(context: Context) {
         _state.value = _state.value.copy(queue = queueList.toList(), currentIndex = newCur)
         ensureController { ctrl -> ctrl.removeMediaItem(index) }
     }
+
+    fun pause() {
+        val existing = controller
+        if (existing != null && existing.isConnected && existing.isPlaying) {
+            existing.pause()
+        }
+    }
+
+    fun stop() {
+        tickerJob?.cancel()
+        val existing = controller
+        if (existing != null && existing.isConnected) {
+            existing.stop()
+            existing.clearMediaItems()
+        }
+        _state.value = _state.value.copy(isPlaying = false, isBuffering = false, currentTrack = null)
+    }
+
+    fun setVolume(volume: Float) {
+        ensureController { ctrl ->
+            ctrl.volume = volume.coerceIn(0f, 1f)
+        }
+    }
+
+    fun getVolume(): Float = controller?.volume ?: 1f
 
     fun togglePlayPause() {
         ensureController { ctrl ->

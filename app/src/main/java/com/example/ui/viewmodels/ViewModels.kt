@@ -691,6 +691,10 @@ class PlayerViewModel(
 ) : AndroidViewModel(application) {
     private val repository = AnimeRepository.getInstance(application)
     val playerManager = PlayerManager(application, viewModelScope)
+
+    init {
+        playerManager.prewarm()
+    }
     val playbackDiagnostics: StateFlow<PlayerManager.PlaybackDiagnostics> = playerManager.playbackDiagnostics
     val preResolveManager = PreResolveQueueManager(repository, viewModelScope)
 
@@ -1168,31 +1172,20 @@ class PlayerViewModel(
                             metricsTracker.recordEpisodeSwitchPrep(prepElapsed)
                         }
 
-                        val fetchedSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
-                            runCatching {
-                                withTimeoutOrNull(300L) {
-                                    mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
-                                }
-                            }.getOrNull()
-                        }.orEmpty()
-                        _externalSubtitles.value = fetchedSubs
-                        if (fetchedSubs.isEmpty()) {
-                            viewModelScope.launch {
-                                val bgSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
-                                    runCatching {
-                                        withTimeoutOrNull(3000L) {
-                                            mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
-                                        }
-                                    }.getOrNull()
-                                }.orEmpty()
-                                if (bgSubs.isNotEmpty() && requestGeneration == playbackGeneration) {
-                                    _externalSubtitles.value = bgSubs
-                                }
+                        _externalSubtitles.value = emptyList()
+                        viewModelScope.launch {
+                            val bgSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
+                                runCatching {
+                                    withTimeoutOrNull(3000L) {
+                                        mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
+                                    }
+                                }.getOrNull()
+                            }.orEmpty()
+                            if (bgSubs.isNotEmpty() && requestGeneration == playbackGeneration) {
+                                _externalSubtitles.value = bgSubs
                             }
                         }
-                        val extSubTracks = fetchedSubs.map {
-                            PlayerManager.ExternalSubtitleTrack(name = it.name, url = it.url, language = it.name)
-                        }
+                        val extSubTracks = emptyList<PlayerManager.ExternalSubtitleTrack>()
 
                         playerManager.initializePlayer(
                             directData = prepared.directData,

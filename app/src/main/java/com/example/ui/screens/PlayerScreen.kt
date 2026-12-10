@@ -367,6 +367,7 @@ fun PlayerScreen(
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             watchTracker.tickOrFlush(isCurrentlyPlaying = false, forceSync = true)
+            viewModel.playerManager.stopActivePlaybackForSwitch()
             onPlayerStateChanged(false, false)
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (window != null) {

@@ -557,7 +557,9 @@ fun MainAppNav(
             }
 
             composable(Screen.MusicSports.route) {
-                com.example.feature.musicsports.presentation.MusicSportsScreen()
+                com.example.feature.musicsports.presentation.MusicSportsScreen(
+                    onUpgradeToPremium = { navController.navigate(Screen.PremiumCenter.route) }
+                )
             }
 
             composable(
@@ -645,6 +647,9 @@ fun MainAppNav(
                     },
                     onOpenCharacter = { charId ->
                         navController.navigate(Screen.CharacterProfile.createRoute(charId))
+                    },
+                    onOpenMusicSports = {
+                        navController.navigate(Screen.MusicSports.route)
                     }
                 )
             }

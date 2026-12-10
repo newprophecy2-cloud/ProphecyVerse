@@ -128,7 +128,13 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     private val _selectedTeamDetail = MutableStateFlow<TeamDetailData?>(null)
     val selectedTeamDetail: StateFlow<TeamDetailData?> = _selectedTeamDetail.asStateFlow()
 
+    private val _musicRewardMessage = MutableStateFlow<String?>(null)
+    val musicRewardMessage: StateFlow<String?> = _musicRewardMessage.asStateFlow()
+
     private var searchJob: Job? = null
+    private val listeningSessionId = java.util.UUID.randomUUID().toString().take(12)
+    private var activeListeningSeconds = 0
+    private var rewardIntervalIndex = 1
 
     init {
         _likedTracks.value = repository.getLikedTracks()
@@ -136,7 +142,39 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
         _reminders.value = repository.getReminders()
         _notificationPrefs.value = repository.getNotificationPrefs()
         refreshAll()
+        startMusicRewardTracker()
     }
+
+    private fun startMusicRewardTracker() {
+        viewModelScope.launch {
+            while (true) {
+                delay(1000L)
+                val st = playbackController.state.value
+                val track = st.currentTrack
+                // Count ONLY genuine active playback (exclude paused, buffering, stopped, error)
+                if (track != null && st.isPlaying && !st.isBuffering && st.error == null) {
+                    activeListeningSeconds++
+                    if (activeListeningSeconds >= 180) {
+                        val secsToSend = activeListeningSeconds
+                        val idxToSend = rewardIntervalIndex
+                        activeListeningSeconds = 0
+                        rewardIntervalIndex++
+                        val (awarded, pts) = repository.submitMusicRewardHeartbeat(
+                            sessionId = listeningSessionId,
+                            trackId = track.id,
+                            activeSeconds = secsToSend,
+                            intervalIndex = idxToSend,
+                        )
+                        if (awarded && pts > 0) {
+                            _musicRewardMessage.value = "+$pts PV Coins earned for listening!"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearMusicRewardMessage() { _musicRewardMessage.value = null }
 
     fun selectRootTab(tab: MusicSportsRootTab) { _rootTab.value = tab }
     fun selectMusicTab(tab: MusicSubTab) { _musicTab.value = tab }
@@ -202,6 +240,7 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
             }.filter { it.streamUrl.isNotBlank() }
             val startIdx = updatedList.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
             playbackController.playQueue(updatedList, startIdx)
+            _nowPlayingOpen.value = true
             val rec = _recentlyPlayed.value.toMutableList()
             rec.removeAll { it.id == track.id }
             rec.add(0, track)

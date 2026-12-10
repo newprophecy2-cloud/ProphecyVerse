@@ -125,7 +125,8 @@ fun SearchScreen(
     onOpenOriginalProduction: (String) -> Unit = {},
     onOpenStudio: (String) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
-    onOpenCharacter: (String) -> Unit = {}
+    onOpenCharacter: (String) -> Unit = {},
+    onOpenMusicSports: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -140,19 +141,30 @@ fun SearchScreen(
     val error by viewModel.error.collectAsStateWithLifecycle()
 
     var originalsResult by remember { mutableStateOf<com.example.data.originals.OriginalSearchResult?>(null) }
+    var unifiedMsResult by remember { mutableStateOf(com.example.core.search.UnifiedMusicSportsResults()) }
+    var msSearching by remember { mutableStateOf(false) }
+
     androidx.compose.runtime.LaunchedEffect(query) {
         val clean = query.trim()
         if (clean.length >= 2) {
+            msSearching = true
             kotlinx.coroutines.delay(250)
             com.example.data.originals.OriginalsRepository.search(context, clean).onSuccess {
                 originalsResult = it
             }
+            unifiedMsResult = runCatching {
+                com.example.core.search.UnifiedSmartSearchEngine.searchMusicAndSports(context, clean)
+            }.getOrDefault(com.example.core.search.UnifiedMusicSportsResults())
+            msSearching = false
         } else {
             originalsResult = null
+            unifiedMsResult = com.example.core.search.UnifiedMusicSportsResults()
+            msSearching = false
         }
     }
 
     var recentQueries by remember { mutableStateOf(loadRecentQueries(context)) }
+    var activeCategoryFilter by remember { mutableStateOf<String?>(null) } // null=All, MUSIC, SPORTS, or format
 
     val genres = listOf("Action", "Adventure", "Comedy", "Drama", "Fantasy", "Romance", "Sci-Fi", "Thriller")
     val formatTabs = listOf(
@@ -160,9 +172,11 @@ fun SearchScreen(
         "MOVIE" to "Movies",
         "SERIES" to "Series",
         "ANIME" to "Anime",
-        "KDRAMA" to "K-Drama"
+        "KDRAMA" to "K-Drama",
+        "MUSIC" to "Music",
+        "SPORTS" to "Sports"
     )
-    val selectedFormatIndex = formatTabs.indexOfFirst { it.first == selectedFormat }.coerceAtLeast(0)
+    val selectedFormatIndex = formatTabs.indexOfFirst { it.first == activeCategoryFilter }.coerceAtLeast(0)
 
     fun submitQuery(raw: String) {
         val clean = raw.trim()
@@ -435,41 +449,49 @@ fun SearchScreen(
             MovieBoxUnderlineTabBar(
                 tabs = formatTabs.map { it.second },
                 selectedIndex = selectedFormatIndex,
-                onTabSelected = { idx -> viewModel.selectFormat(formatTabs[idx].first) }
+                onTabSelected = { idx ->
+                    val chosen = formatTabs[idx].first
+                    activeCategoryFilter = chosen
+                    if (chosen != "MUSIC" && chosen != "SPORTS") {
+                        viewModel.selectFormat(chosen)
+                    }
+                }
             )
 
             HorizontalDivider(thickness = 0.5.dp, color = com.example.ui.theme.LocalAppThemePalette.current.border)
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                genres.forEach { genre ->
-                    FilterChip(
-                        selected = selectedGenre == genre,
-                        onClick = { viewModel.selectGenre(genre) },
-                        label = { Text(text = genre, fontSize = 11.5.sp, fontWeight = FontWeight.Medium) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = SurfaceDark,
-                            labelColor = TextSecondary,
-                            selectedContainerColor = com.example.ui.theme.LocalAppThemePalette.current.brandDarkBg,
-                            selectedLabelColor = com.example.ui.theme.LocalAppThemePalette.current.brandBright
-                        ),
-                        border = BorderStroke(
-                            0.5.dp,
-                            if (selectedGenre == genre) com.example.ui.theme.LocalAppThemePalette.current.brand else com.example.ui.theme.LocalAppThemePalette.current.border
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    )
+            if (activeCategoryFilter != "MUSIC" && activeCategoryFilter != "SPORTS") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    genres.forEach { genre ->
+                        FilterChip(
+                            selected = selectedGenre == genre,
+                            onClick = { viewModel.selectGenre(genre) },
+                            label = { Text(text = genre, fontSize = 11.5.sp, fontWeight = FontWeight.Medium) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = SurfaceDark,
+                                labelColor = TextSecondary,
+                                selectedContainerColor = com.example.ui.theme.LocalAppThemePalette.current.brandDarkBg,
+                                selectedLabelColor = com.example.ui.theme.LocalAppThemePalette.current.brandBright
+                            ),
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (selectedGenre == genre) com.example.ui.theme.LocalAppThemePalette.current.brand else com.example.ui.theme.LocalAppThemePalette.current.border
+                            ),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                    }
                 }
             }
 
             com.example.ads.AdPlacementSlot(com.example.ads.AdPlacementRegistry.SEARCH)
 
-            if (error != null) {
+            if (error != null && activeCategoryFilter != "MUSIC" && activeCategoryFilter != "SPORTS") {
                 Surface(
                     color = SurfaceDark,
                     shape = RoundedCornerShape(8.dp),
@@ -486,11 +508,21 @@ fun SearchScreen(
                 }
             }
 
-            val hasOriginalsMatches = originalsResult?.let {
+            val showAnimeSection = activeCategoryFilter != "MUSIC" && activeCategoryFilter != "SPORTS"
+            val showMusicSection = activeCategoryFilter == null || activeCategoryFilter == "MUSIC"
+            val showSportsSection = activeCategoryFilter == null || activeCategoryFilter == "SPORTS"
+            val rankedAnime = remember(query, results) {
+                com.example.core.search.UnifiedSmartSearchEngine.rankAnimeResults(query, results)
+            }
+            val hasOriginalsMatches = showAnimeSection && originalsResult?.let {
                 it.productions.isNotEmpty() || it.studios.isNotEmpty() || it.artists.isNotEmpty() || it.characters.isNotEmpty() || it.episodes.isNotEmpty()
             } == true
-            if (results.isEmpty() && !hasOriginalsMatches) {
-                if (isSearching) {
+            val hasMusicMatches = showMusicSection && unifiedMsResult.tracks.isNotEmpty()
+            val hasSportsMatches = showSportsSection && (unifiedMsResult.matches.isNotEmpty() || unifiedMsResult.teams.isNotEmpty())
+            val hasAnyResults = (showAnimeSection && rankedAnime.isNotEmpty()) || hasOriginalsMatches || hasMusicMatches || hasSportsMatches
+
+            if (!hasAnyResults) {
+                if (isSearching || msSearching) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(3),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 90.dp, top = 6.dp),
@@ -509,7 +541,7 @@ fun SearchScreen(
                 } else {
                     EmptyState(
                         title = "No titles found",
-                        message = "Try searching for another movie, series, or keyword."
+                        message = "Try: ${unifiedMsResult.suggestions.ifEmpty { listOf("One Piece", "Lo-Fi", "Champions League", "Cricket") }.joinToString(", ")}"
                     )
                 }
             } else {
@@ -522,7 +554,53 @@ fun SearchScreen(
                         .fillMaxSize()
                         .testTag("search_results_grid")
                 ) {
-                    val orig = originalsResult
+                    if (hasMusicMatches) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Music Matches (${unifiedMsResult.tracks.size})", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                unifiedMsResult.tracks.take(6).forEach { t ->
+                                    Surface(
+                                        color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenMusicSports() }
+                                    ) {
+                                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            AsyncImage(model = t.artworkUrl, contentDescription = t.title, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)))
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(t.title, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${t.artistName} • Full Audio", color = TextSecondary, fontSize = 11.sp, maxLines = 1)
+                                            }
+                                            Text("Open", color = Color(0xFF1DB954), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (hasSportsMatches) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Sports Matches (${unifiedMsResult.matches.size + unifiedMsResult.teams.size})", color = Color(0xFFFFD166), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                unifiedMsResult.matches.take(5).forEach { m ->
+                                    Surface(
+                                        color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth().clickable { onOpenMusicSports() }
+                                    ) {
+                                        Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("${m.homeTeam} vs ${m.awayTeam}", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text("${m.competition} • ${m.status}", color = TextSecondary, fontSize = 11.sp, maxLines = 1)
+                                            }
+                                            Text(m.sport, color = Color(0xFFFFD166), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val orig = if (showAnimeSection) originalsResult else null
                     if (orig != null && (orig.productions.isNotEmpty() || orig.studios.isNotEmpty() || orig.artists.isNotEmpty() || orig.characters.isNotEmpty() || orig.episodes.isNotEmpty())) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Column(
@@ -586,16 +664,17 @@ fun SearchScreen(
                             }
                         }
                     }
-                    items(results, key = { it.id }) { anime ->
-                        AnimeCard(
-                            anime = anime,
-                            onClick = {
-                                recentQueries = saveRecentQuery(context, query)
-                                onAnimeClick(anime.id)
-                            }
-                        )
-                    }
-                    if (hasNextPage) {
+                    if (showAnimeSection) {
+                        items(rankedAnime, key = { it.id }) { anime ->
+                            AnimeCard(
+                                anime = anime,
+                                onClick = {
+                                    recentQueries = saveRecentQuery(context, query)
+                                    onAnimeClick(anime.id)
+                                }
+                            )
+                        }
+                        if (hasNextPage) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Box(
                                 modifier = Modifier
@@ -624,6 +703,7 @@ fun SearchScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

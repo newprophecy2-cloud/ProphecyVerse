@@ -972,6 +972,39 @@ fun MusicNowPlayingScreen(
                     )
                 }
             }
+
+            if (state.isBuffering) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = palette.brandBright)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Preparing audio stream...", color = Color(0xFFB0B8C4), fontSize = 11.5.sp)
+                }
+            }
+            if (!state.error.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(state.error, color = Color(0xFFFF6B6B), fontSize = 11.5.sp, maxLines = 2)
+            }
+
+            // Volume Control Slider
+            var volume by remember { mutableFloatStateOf(vm.playbackController.getVolume()) }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.VolumeDown, contentDescription = "Volume Down", tint = Color(0xFFB0B8C4), modifier = Modifier.size(20.dp))
+                Slider(
+                    value = volume,
+                    onValueChange = {
+                        volume = it
+                        vm.playbackController.setVolume(it)
+                    },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = palette.brandBright)
+                )
+                Icon(Icons.Default.VolumeUp, contentDescription = "Volume Up", tint = Color(0xFFB0B8C4), modifier = Modifier.size(20.dp))
+            }
         }
     }
 }
