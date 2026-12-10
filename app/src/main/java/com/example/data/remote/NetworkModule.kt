@@ -372,7 +372,11 @@ object NetworkModule {
     }
 
     private val sharedConnectionPool: okhttp3.ConnectionPool by lazy {
-        okhttp3.ConnectionPool(8, 5, TimeUnit.MINUTES)
+        okhttp3.ConnectionPool(8, 90, TimeUnit.SECONDS)
+    }
+
+    fun evictStaleConnections() {
+        runCatching { sharedConnectionPool.evictAll() }
     }
 
     @Volatile
@@ -402,12 +406,69 @@ object NetworkModule {
 
     private const val D1_BASE_URL = "https://prophecy-verse-db.newprophecy4.workers.dev/v1/"
 
+    private val dohCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<java.net.InetAddress>>>()
+
+    private fun queryCloudflareDoh(hostname: String): List<java.net.InetAddress> {
+        val now = System.currentTimeMillis()
+        dohCache[hostname]?.let { (exp, addrs) ->
+            if (now < exp && addrs.isNotEmpty()) return addrs
+        }
+        for (resolverIp in listOf("1.1.1.1", "1.0.0.1")) {
+            val conn = runCatching {
+                val url = java.net.URL("https://$resolverIp/dns-query?name=${java.net.URLEncoder.encode(hostname, "UTF-8")}&type=A")
+                (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 2500
+                    readTimeout = 2500
+                    setRequestProperty("Accept", "application/dns-json")
+                }
+            }.getOrNull() ?: continue
+            try {
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val arr = org.json.JSONObject(body).optJSONArray("Answer")
+                    val resolved = mutableListOf<java.net.InetAddress>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val rec = arr.optJSONObject(i) ?: continue
+                            if (rec.optInt("type", 0) == 1) {
+                                val ip = rec.optString("data").trim()
+                                if (ip.isNotEmpty()) {
+                                    runCatching { java.net.InetAddress.getByName(ip) }.getOrNull()?.let { resolved.add(it) }
+                                }
+                            }
+                        }
+                    }
+                    if (resolved.isNotEmpty()) {
+                        dohCache[hostname] = (now + 180_000L) to resolved
+                        return resolved
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+        return emptyList()
+    }
+
     val ipv4FirstDns: okhttp3.Dns = object : okhttp3.Dns {
         override fun lookup(hostname: String): List<java.net.InetAddress> {
-            val all = okhttp3.Dns.SYSTEM.lookup(hostname)
-            val v4 = all.filterIsInstance<java.net.Inet4Address>()
-            val v6 = all.filterIsInstance<java.net.Inet6Address>()
-            return if (v4.isNotEmpty()) v4 + v6 else all
+            val sys = runCatching { okhttp3.Dns.SYSTEM.lookup(hostname) }.getOrNull().orEmpty()
+                .filter { addr ->
+                    val hostAddr = addr.hostAddress.orEmpty()
+                    hostAddr != "0.0.0.0" && (!addr.isLoopbackAddress || hostname.equals("localhost", ignoreCase = true))
+                }
+            if (sys.isNotEmpty()) {
+                val v4 = sys.filterIsInstance<java.net.Inet4Address>()
+                val v6 = sys.filterIsInstance<java.net.Inet6Address>()
+                return if (v4.isNotEmpty()) v4 + v6 else sys
+            }
+            val doh = queryCloudflareDoh(hostname)
+            if (doh.isNotEmpty()) {
+                android.util.Log.i("PV_DNS", "Resolved $hostname via Cloudflare DoH (${doh.size} A records)")
+                return doh
+            }
+            throw java.net.UnknownHostException("Unable to resolve $hostname via system DNS or DoH")
         }
     }
 

@@ -206,6 +206,7 @@ class MainActivity : ComponentActivity() {
         val ctx = applicationContext
         coil.Coil.setImageLoader {
             coil.ImageLoader.Builder(ctx)
+                .okHttpClient { com.example.data.remote.NetworkModule.okHttpClient }
                 .memoryCache {
                     coil.memory.MemoryCache.Builder(ctx)
                         .maxSizePercent(0.25)

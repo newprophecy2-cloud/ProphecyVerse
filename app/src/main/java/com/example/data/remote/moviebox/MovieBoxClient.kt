@@ -70,10 +70,11 @@ class MovieBoxClient(
         for (rawBase in hostPool) {
             val base = rawBase.trimEnd('/')
             val url = "$base$pathAndQuery"
-            val maxAttempts = if (isGet) 2 else 1
+            val shortPath = pathAndQuery.substringBefore('?')
+            val maxAttempts = 2
 
             for (attempt in 1..maxAttempts) {
-                if (attempt > 1) delay(250L)
+                if (attempt > 1) delay(250L * (1 shl (attempt - 2)))
 
                 val reqBuilder = Request.Builder()
                     .url(url)
@@ -88,19 +89,21 @@ class MovieBoxClient(
                     reqBuilder.get()
                 }
 
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 try {
                     val respResult = executeCall(httpClient.newCall(reqBuilder.build()))
+                    val elapsedMs = android.os.SystemClock.elapsedRealtime() - t0
                     val status = respResult.code
 
                     if (status in RETRY_STATUS_CODES) {
                         lastStatus = status
-                        safeLogW("worker host=$base path=${pathAndQuery.substringBefore('?')} retryable_status=$status")
+                        safeLogW("mb_http host=$base path=$shortPath status=$status attempt=$attempt elapsedMs=$elapsedMs")
                         if (attempt < maxAttempts) continue
                         break
                     }
 
                     if (status !in 200..299) {
-                        safeLogW("worker host=$base path=${pathAndQuery.substringBefore('?')} status=$status")
+                        safeLogW("mb_http host=$base path=$shortPath status=$status attempt=$attempt elapsedMs=$elapsedMs")
                         throw MovieBoxScraperException.ApiStatus(status)
                     }
 
@@ -110,9 +113,10 @@ class MovieBoxClient(
                 } catch (apiErr: MovieBoxScraperException.ApiStatus) {
                     throw apiErr
                 } catch (e: Exception) {
+                    val elapsedMs = android.os.SystemClock.elapsedRealtime() - t0
                     lastError = e
-                    safeLogW("worker host=$base path=${pathAndQuery.substringBefore('?')} err=${e::class.simpleName}:${e.message}")
-                    if (!isGet) break // fallback to next host immediately for POST on network failure
+                    safeLogW("mb_net host=$base path=$shortPath err=${e::class.simpleName}:${e.message} attempt=$attempt elapsedMs=$elapsedMs")
+                    if (attempt < maxAttempts) continue
                 }
             }
         }
@@ -120,7 +124,8 @@ class MovieBoxClient(
         if (lastStatus != null) {
             throw MovieBoxScraperException.ApiStatus(lastStatus)
         }
-        throw MovieBoxScraperException.Network(lastError?.message ?: "Worker gateway unreachable", lastError)
+        val detail = lastError?.let { "${it::class.simpleName}: ${it.message}" } ?: "Worker gateway unreachable"
+        throw MovieBoxScraperException.Network(detail, lastError)
     }
 
     private data class RawHttpResponse(

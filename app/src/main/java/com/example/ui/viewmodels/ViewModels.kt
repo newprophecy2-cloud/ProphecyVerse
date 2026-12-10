@@ -94,8 +94,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val connectivityManager = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            com.example.data.remote.NetworkModule.evictStaleConnections()
             viewModelScope.launch {
-                repository.refreshHomeDiscovery(force = false)
+                val hadError = _errorMessage.value != null
+                val res = repository.refreshHomeDiscovery(force = hadError)
+                if (res.isSuccess) {
+                    _errorMessage.value = null
+                }
             }
         }
     }
