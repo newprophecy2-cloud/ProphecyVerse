@@ -1078,17 +1078,21 @@ class AnimeRepository(
                 }
 
                 val reqStarted = MonotonicMetrics.nowMs()
-                val resp = runCatching {
+                val searchAttempt = runCatching {
                     withTimeout(SEARCH_PER_QUERY_TIMEOUT_MS) {
                         v3Gateway.searchCompat(query = trimmedQuery)
                     }
-                }.getOrNull()
+                }
+                val resp = searchAttempt.getOrNull()
                 metricsTracker.recordApiRequest(resp?.isSuccessful == true)
                 MonotonicMetrics.recordDuration("backend_search_ms", reqStarted, "op=search page=$targetPage status=${resp?.code() ?: -1}")
 
                 if (resp == null || !resp.isSuccessful || resp.body() == null) {
+                    val causeMsg = searchAttempt.exceptionOrNull()?.let { "${it::class.simpleName}: ${it.message}" }
+                        ?: runCatching { resp?.errorBody()?.string()?.take(120) }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: "HTTP ${resp?.code() ?: 0}"
                     return@withContext Result.failure(
-                        IllegalStateException("ProphecyVerse search failed: HTTP ${resp?.code() ?: 0}")
+                        IllegalStateException("Search failed ($causeMsg)")
                     )
                 }
 

@@ -123,8 +123,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             _isRefreshing.value = true
             _errorMessage.value = null
             val result = repository.refreshHomeDiscovery(force = true)
-            if (result.isFailure) {
-                _errorMessage.value = "Unable to fetch latest feeds. Showing cached catalog."
+            result.onFailure { err ->
+                val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName ?: "Unknown error"
+                _errorMessage.value = "Home feed error ($detail). Showing cached catalog."
             }
             _isRefreshing.value = false
         }
@@ -218,11 +219,12 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                     currentPage = pageRes.currentPage
                     _hasNextPage.value = pageRes.hasNextPage
                     lastCompletedNormalizedQuery = norm
-                }.onFailure {
+                }.onFailure { err ->
                     lastCompletedNormalizedQuery = null
                     val savedState = repository.getSearchQueryState(trimmed)
                     _hasNextPage.value = savedState?.hasNextPage ?: false
-                    _error.value = "Network search failed. Showing local results."
+                    val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName ?: "Unknown error"
+                    _error.value = "Search error ($detail). Showing local results."
                 }
                 _isSearching.value = false
             }

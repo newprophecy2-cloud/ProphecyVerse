@@ -35,6 +35,7 @@ object CloudflareApiClient {
     var onUnauthorizedListener: (() -> Unit)? = null
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(com.example.data.remote.NetworkModule.ipv4FirstDns)
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)

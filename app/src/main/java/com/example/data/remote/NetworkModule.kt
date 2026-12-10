@@ -402,8 +402,18 @@ object NetworkModule {
 
     private const val D1_BASE_URL = "https://prophecy-verse-db.newprophecy4.workers.dev/v1/"
 
+    val ipv4FirstDns: okhttp3.Dns = object : okhttp3.Dns {
+        override fun lookup(hostname: String): List<java.net.InetAddress> {
+            val all = okhttp3.Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<java.net.Inet4Address>()
+            val v6 = all.filterIsInstance<java.net.Inet6Address>()
+            return if (v4.isNotEmpty()) v4 + v6 else all
+        }
+    }
+
     val okHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
             .connectionPool(sharedConnectionPool)
             .apply { diskHttpCache?.let { cache(it) } }
             .connectTimeout(10, TimeUnit.SECONDS)
@@ -425,6 +435,7 @@ object NetworkModule {
 
     val movieBoxOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
             .connectionPool(sharedConnectionPool)
             .cache(null)
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -478,6 +489,7 @@ object NetworkModule {
      */
     val streamingOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(ipv4FirstDns)
             .connectionPool(sharedConnectionPool)
             .cache(null)
             .connectTimeout(12, TimeUnit.SECONDS)
