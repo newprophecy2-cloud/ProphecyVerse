@@ -14,6 +14,16 @@ class MusicSportsRepository(private val appContext: Context) {
 
     private val prefs = appContext.getSharedPreferences("pv_music_sports_cache", Context.MODE_PRIVATE)
 
+    private data class CachedSearchEntry(
+        val result: Triple<List<MusicTrack>, List<MusicArtist>, List<MusicAlbum>>,
+        val storedAtMs: Long,
+    )
+
+    private val searchCacheLock = Any()
+    private val searchCache = object : LinkedHashMap<String, CachedSearchEntry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearchEntry>?): Boolean = size > 30
+    }
+
     suspend fun fetchConfig(): MusicSportsConfig = withContext(Dispatchers.IO) {
         val raw = runCatching {
             CloudflareApiClient.get(appContext, "/api/v1/config/music-sports", authenticated = false)
@@ -26,13 +36,23 @@ class MusicSportsRepository(private val appContext: Context) {
         parseConfig(cached?.optJSONObject("data"))
     }
 
+    suspend fun getCachedMusicHome(): MusicHomeData? = withContext(Dispatchers.IO) {
+        val cached = prefs.getString("music_home_json", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?: return@withContext null
+        val parsed = parseMusicHome(cached.optJSONObject("data"))
+        if (parsed.trending.isNotEmpty() || parsed.sections.isNotEmpty()) parsed else null
+    }
+
     suspend fun fetchMusicHome(): Result<Pair<MusicHomeData, Boolean>> = withContext(Dispatchers.IO) {
         val raw = runCatching {
             CloudflareApiClient.get(appContext, "/api/v1/music/home", authenticated = false)
         }.getOrNull()
         if (raw != null && raw.optBoolean("success", false)) {
-            prefs.edit().putString("music_home_json", raw.toString()).apply()
-            return@withContext Result.success(parseMusicHome(raw.optJSONObject("data")) to false)
+            val parsed = parseMusicHome(raw.optJSONObject("data"))
+            if (parsed.trending.isNotEmpty() || parsed.sections.isNotEmpty()) {
+                prefs.edit().putString("music_home_json", raw.toString()).apply()
+                return@withContext Result.success(parsed to false)
+            }
         }
         val cached = prefs.getString("music_home_json", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
         if (cached != null) {
@@ -45,6 +65,14 @@ class MusicSportsRepository(private val appContext: Context) {
         withContext(Dispatchers.IO) {
             val clean = query.trim()
             if (clean.isEmpty()) return@withContext Result.success(Triple(emptyList(), emptyList(), emptyList()))
+            val cacheKey = clean.lowercase()
+            val now = System.currentTimeMillis()
+            synchronized(searchCacheLock) {
+                val hit = searchCache[cacheKey]
+                if (hit != null && (now - hit.storedAtMs) < 5 * 60_000L) {
+                    return@withContext Result.success(hit.result)
+                }
+            }
             val raw = runCatching {
                 CloudflareApiClient.get(appContext, "/api/v1/music/search?q=${Uri.encode(clean)}", authenticated = false)
             }.getOrNull()
@@ -53,7 +81,13 @@ class MusicSportsRepository(private val appContext: Context) {
                 val tracks = parseTracks(d.optJSONArray("tracks"))
                 val artists = parseArtists(d.optJSONArray("artists"))
                 val albums = parseAlbums(d.optJSONArray("albums"))
-                return@withContext Result.success(Triple(tracks, artists, albums))
+                val result = Triple(tracks, artists, albums)
+                if (tracks.isNotEmpty() || artists.isNotEmpty() || albums.isNotEmpty()) {
+                    synchronized(searchCacheLock) {
+                        searchCache[cacheKey] = CachedSearchEntry(result, System.currentTimeMillis())
+                    }
+                }
+                return@withContext Result.success(result)
             }
             Result.failure(IllegalStateException("Music search unavailable right now."))
         }
@@ -636,11 +670,13 @@ class MusicSportsRepository(private val appContext: Context) {
         val sports = if (spArr != null && spArr.length() > 0) {
             List(spArr.length()) { spArr.optString(it) }
         } else listOf("Football", "Cricket", "Basketball", "Tennis", "Volleyball", "Badminton")
-        return SportsHomeData(
-            supportedSports = sports,
-            live = parseMatches(d.optJSONArray("live")),
-            upcoming = parseMatches(d.optJSONArray("upcoming")),
-            results = parseMatches(d.optJSONArray("results")),
+        return SportsFeedProcessor.reconcileFeed(
+            SportsHomeData(
+                supportedSports = sports,
+                live = parseMatches(d.optJSONArray("live")),
+                upcoming = parseMatches(d.optJSONArray("upcoming")),
+                results = parseMatches(d.optJSONArray("results")),
+            )
         )
     }
 

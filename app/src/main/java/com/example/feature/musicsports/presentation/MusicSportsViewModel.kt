@@ -132,6 +132,10 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     val musicRewardMessage: StateFlow<String?> = _musicRewardMessage.asStateFlow()
 
     private var searchJob: Job? = null
+    private var musicHomeJob: Job? = null
+    private var sportsHomeJob: Job? = null
+    private var sportsAutoRefreshJob: Job? = null
+    private var searchSeq: Long = 0L
     private val listeningSessionId = java.util.UUID.randomUUID().toString().take(12)
     private var activeListeningSeconds = 0
     private var rewardIntervalIndex = 1
@@ -143,6 +147,7 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
         _notificationPrefs.value = repository.getNotificationPrefs()
         refreshAll()
         startMusicRewardTracker()
+        scheduleSportsAutoRefresh()
     }
 
     private fun startMusicRewardTracker() {
@@ -190,15 +195,31 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
         loadSportsHome()
     }
 
-    fun loadMusicHome() {
-        viewModelScope.launch {
-            _musicLoading.value = true
+    fun loadMusicHome(force: Boolean = false) {
+        if (!force && musicHomeJob?.isActive == true) return
+        if (force) musicHomeJob?.cancel()
+        musicHomeJob = viewModelScope.launch {
+            val hasCurrentData = _musicHome.value.trending.isNotEmpty() || _musicHome.value.sections.isNotEmpty()
+            if (!hasCurrentData) {
+                val cached = repository.getCachedMusicHome()
+                if (cached != null) {
+                    _musicHome.value = cached
+                    _musicOffline.value = false
+                    _musicLoading.value = false
+                } else {
+                    _musicLoading.value = true
+                }
+            }
             _musicError.value = null
             repository.fetchMusicHome().onSuccess { (data, offline) ->
-                _musicHome.value = data
+                if (data.trending.isNotEmpty() || data.sections.isNotEmpty() || !hasCurrentData) {
+                    _musicHome.value = data
+                }
                 _musicOffline.value = offline
             }.onFailure { err ->
-                _musicError.value = err.message ?: "Failed to load music."
+                if (_musicHome.value.trending.isEmpty() && _musicHome.value.sections.isEmpty()) {
+                    _musicError.value = err.message ?: "Failed to load music."
+                }
             }
             _musicLoading.value = false
         }
@@ -207,21 +228,29 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     fun onMusicSearchChange(q: String) {
         _searchQuery.value = q
         searchJob?.cancel()
-        if (q.isBlank()) {
+        val seq = ++searchSeq
+        val trimmed = q.trim()
+        if (trimmed.isEmpty()) {
+            _searchLoading.value = false
             _searchTracks.value = emptyList()
             _searchArtists.value = emptyList()
             _searchAlbums.value = emptyList()
             return
         }
         searchJob = viewModelScope.launch {
-            delay(350L)
+            delay(220L)
+            if (seq != searchSeq) return@launch
             _searchLoading.value = true
-            repository.searchMusic(q).onSuccess { (t, a, al) ->
-                _searchTracks.value = t
-                _searchArtists.value = a
-                _searchAlbums.value = al
+            repository.searchMusic(trimmed).onSuccess { (t, a, al) ->
+                if (seq == searchSeq) {
+                    _searchTracks.value = t
+                    _searchArtists.value = a
+                    _searchAlbums.value = al
+                }
             }
-            _searchLoading.value = false
+            if (seq == searchSeq) {
+                _searchLoading.value = false
+            }
         }
     }
 
@@ -303,20 +332,44 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
 
     // ==================== SPORTS ====================
 
-    fun selectSport(sport: String) {
-        _selectedSport.value = sport
-        loadSportsHome(sport)
+    private fun scheduleSportsAutoRefresh() {
+        sportsAutoRefreshJob?.cancel()
+        sportsAutoRefreshJob = viewModelScope.launch {
+            val delayMs = SportsFeedProcessor.nextRefreshDelayMs(_sportsHome.value)
+            delay(delayMs)
+            if (_rootTab.value == MusicSportsRootTab.SPORTS || _sportsHome.value.live.isNotEmpty() || _sportsHome.value.upcoming.isNotEmpty()) {
+                loadSportsHome(sportFilter = _selectedSport.value, silent = true)
+            } else {
+                scheduleSportsAutoRefresh()
+            }
+        }
     }
 
-    fun loadSportsHome(sportFilter: String = _selectedSport.value) {
-        viewModelScope.launch {
-            _sportsLoading.value = true
+    fun selectSport(sport: String) {
+        _selectedSport.value = sport
+        loadSportsHome(sportFilter = sport, silent = false)
+    }
+
+    fun loadSportsHome(sportFilter: String = _selectedSport.value, silent: Boolean = false) {
+        if (silent && sportsHomeJob?.isActive == true) return
+        if (!silent) sportsHomeJob?.cancel()
+        sportsHomeJob = viewModelScope.launch {
+            val hasData = _sportsHome.value.live.isNotEmpty() ||
+                _sportsHome.value.upcoming.isNotEmpty() ||
+                _sportsHome.value.results.isNotEmpty()
+            if (!silent || !hasData) {
+                _sportsLoading.value = true
+            }
             _sportsError.value = null
             repository.fetchSportsHome(sportFilter).onSuccess { (data, offline) ->
                 _sportsHome.value = data
                 _sportsOffline.value = offline
+                scheduleSportsAutoRefresh()
             }.onFailure { err ->
-                _sportsError.value = err.message ?: "Failed to load sports."
+                if (!hasData) {
+                    _sportsError.value = err.message ?: "Failed to load sports."
+                }
+                scheduleSportsAutoRefresh()
             }
             _sportsLoading.value = false
         }

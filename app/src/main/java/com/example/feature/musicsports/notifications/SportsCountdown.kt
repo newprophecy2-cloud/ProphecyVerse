@@ -27,6 +27,9 @@ data class CountdownParts(
 
 object SportsCountdown {
     private val utcFormats = listOf(
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
         "yyyy-MM-dd'T'HH:mm:ss'Z'",
         "yyyy-MM-dd'T'HH:mm'Z'",
         "yyyy-MM-dd'T'HH:mm:ss",
@@ -41,6 +44,7 @@ object SportsCountdown {
             val parsed = runCatching {
                 SimpleDateFormat(pattern, Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("UTC")
+                    isLenient = false
                 }.parse(clean)
             }.getOrNull()
             if (parsed != null) return parsed.time
