@@ -47,10 +47,72 @@ class PreResolveQueueManager(
         const val RETRY_DELAY_MS = 3_000L
         const val MAX_BACKGROUND_CONCURRENCY = 2
         private const val MAX_PREPARED_CACHE_ENTRIES = 16
+        private val sharedPreparedCache = ConcurrentHashMap<String, PreparedEpisode>()
         fun identity(backendAnimeId: String, episode: EpisodeEntry): String =
             EpisodeSourceCacheIdentity.key(backendAnimeId, episode.seasonNumber, episode.id)
         fun completionStatus(verifiedPlayable: Boolean): ResolutionStatus =
             if (verifiedPlayable) ResolutionStatus.VERIFIED_PLAYABLE else ResolutionStatus.FAILED
+
+        suspend fun preResolveIntoSharedCache(
+            repository: AnimeRepository,
+            animeId: String,
+            episode: EpisodeEntry,
+            preferredSourceId: String? = null,
+            preferredProviderId: String? = null
+        ): Boolean {
+            if (animeId.isBlank() || episode.id.isBlank()) return false
+            val key = identity(animeId, episode)
+            val existing = sharedPreparedCache[key]
+            if (existing != null && !existing.isExpired() &&
+                existing.backendAnimeId == animeId &&
+                existing.episodeId == episode.id &&
+                existing.seasonNumber == episode.seasonNumber &&
+                SourceIdentityValidator.validateDirectPlayData(existing.directData, existing.source.id).isValid
+            ) {
+                return true
+            }
+            return try {
+                kotlinx.coroutines.withTimeout(25_000L) {
+                    val verified = repository.resolveVerifiedPlaybackForEpisode(
+                        animeOrBackendId = animeId,
+                        episode = episode,
+                        preferredSourceId = preferredSourceId,
+                        preferredProviderId = preferredProviderId,
+                        isForeground = false
+                    ).getOrNull() ?: return@withTimeout false
+                    val direct = verified.directData
+                    val validation = SourceIdentityValidator.validateDirectPlayData(direct, verified.source.id)
+                    if (!validation.isValid) return@withTimeout false
+                    val normDirect = direct.copy(sourceId = SourceIdentityValidator.normalizeId(direct.sourceId))
+                    val normSource = SourceIdentityValidator.normalizeDto(verified.source)
+                    val allCandidates = verified.candidates.map { SourceIdentityValidator.normalizeDto(it) }
+                        .ifEmpty { listOf(normSource) }
+                    val candidatePrepared = PreparedEpisode(
+                        backendAnimeId = animeId,
+                        episodeId = episode.id,
+                        seasonNumber = episode.seasonNumber,
+                        source = normSource,
+                        directData = normDirect,
+                        resolvedAtMs = System.currentTimeMillis(),
+                        candidates = allCandidates,
+                        providerId = ContentIdentityHelper.deterministicProviderId(normSource.label),
+                        episodeNumber = episode.episodeNumber
+                    )
+                    if (candidatePrepared.isExpired()) return@withTimeout false
+                    if (sharedPreparedCache.size >= MAX_PREPARED_CACHE_ENTRIES) {
+                        sharedPreparedCache.entries.removeIf { (_, entry) -> entry.isExpired() }
+                    }
+                    sharedPreparedCache[key] = candidatePrepared
+                    Log.i(TAG, "Detail pre-resolved (${verified.cacheTier}) S${episode.seasonNumber} E${episode.episodeNumber}")
+                    true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Detail pre-resolve failed for S${episode.seasonNumber} E${episode.episodeNumber}: ${error.message}")
+                false
+            }
+        }
     }
 
     enum class ResolutionStatus { NOT_STARTED, QUEUED, RESOLVING, RESOLVED, VERIFIED_PLAYABLE, FAILED, RETRY_PENDING, EXPIRED }
@@ -84,7 +146,8 @@ class PreResolveQueueManager(
             nowMs - resolvedAtMs > CACHE_TTL_MS || SourceExpiryTime.isExpired(directData.expiresAt, nowMs)
     }
 
-    private val preparedCache = ConcurrentHashMap<String, PreparedEpisode>()
+    private val preparedCache: ConcurrentHashMap<String, PreparedEpisode>
+        get() = sharedPreparedCache
     private val _queueStatus = MutableStateFlow<Map<String, ResolutionStatus>>(emptyMap())
     val queueStatus: StateFlow<Map<String, ResolutionStatus>> = _queueStatus.asStateFlow()
     private val _playbackBuffering = MutableStateFlow(false)

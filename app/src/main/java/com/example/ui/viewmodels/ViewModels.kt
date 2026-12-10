@@ -391,6 +391,7 @@ class DetailViewModel(
                 }
                 .collect { (anime, window, history) ->
                     checkCachedSourceStatesForWindow(window, anime, history)
+                    triggerDetailPreResolve(anime, window, history)
                 }
         }
         refreshDetails()
@@ -495,6 +496,33 @@ class DetailViewModel(
             val refreshed = sameNumber.filter { it.id in currentRefreshIds }
             if (refreshed.size == 1) listOf(refreshed.single()) else sameNumber
         }
+
+    private var detailPreResolveJob: Job? = null
+    private var lastPreResolvedKey: String? = null
+
+    private fun triggerDetailPreResolve(
+        anime: AnimeEntry?,
+        window: List<EpisodeEntry>,
+        history: PlaybackHistory?
+    ) {
+        val target = when {
+            anime != null && com.example.data.streaming.ContentIdentityHelper.isMovie(anime) ->
+                syntheticMovieTarget(anime)
+            history != null -> window.firstOrNull {
+                it.id == history.episodeId ||
+                    (it.seasonNumber == history.seasonNumber && it.episodeNumber == history.episodeNumber)
+            } ?: window.firstOrNull()
+            else -> window.firstOrNull()
+        } ?: return
+
+        val key = com.example.player.PreResolveQueueManager.identity(animeId, target)
+        if (key == lastPreResolvedKey && detailPreResolveJob?.isActive == true) return
+        lastPreResolvedKey = key
+        detailPreResolveJob?.cancel()
+        detailPreResolveJob = viewModelScope.launch {
+            com.example.player.PreResolveQueueManager.preResolveIntoSharedCache(repository, animeId, target)
+        }
+    }
 
     /**
      * Passive cache check for visible Episode rows (Room only; never triggers bulk Backend scans).
@@ -1146,85 +1174,83 @@ class PlayerViewModel(
                     episode.seasonNumber == 0 || episode.id.startsWith("movie_")
 
                 // 3. Fast-Path: Check pre-resolve Ready Queue BEFORE sliding window so prepared work is reused instantaneously
-                if (!isMovieTarget) {
-                    val prepared = preResolveManager.getPreparedSource(
-                        backendAnimeId = animeId,
-                        episode = episode,
-                        preferredSourceId = normPreferredSource
-                    )
+                val prepared = preResolveManager.getPreparedSource(
+                    backendAnimeId = animeId,
+                    episode = episode,
+                    preferredSourceId = normPreferredSource
+                )
+                if (requestGeneration != playbackGeneration) return@launch
+                if (prepared != null) {
+                    metricsTracker.recordReadyQueueHit()
+                    _resolutionStage.value = ResolutionStage.STARTING_PLAYBACK
+                    val lastSavedPos = try {
+                        startPositionOverrideMs ?: db.playbackHistoryDao().getHistoryForEpisode(animeId, episode.id)?.positionMs ?: 0L
+                    } catch (_: Exception) { startPositionOverrideMs ?: 0L }
                     if (requestGeneration != playbackGeneration) return@launch
-                    if (prepared != null) {
-                        metricsTracker.recordReadyQueueHit()
-                        _resolutionStage.value = ResolutionStage.STARTING_PLAYBACK
-                        val lastSavedPos = try {
-                            startPositionOverrideMs ?: db.playbackHistoryDao().getHistoryForEpisode(animeId, episode.id)?.positionMs ?: 0L
-                        } catch (_: Exception) { startPositionOverrideMs ?: 0L }
-                        if (requestGeneration != playbackGeneration) return@launch
-                        val preparedCandidates = prepared.candidates.ifEmpty { listOf(prepared.source) }
-                        _activeSource.value = prepared.source
-                        _availableSources.value = preparedCandidates
-                        activeDirectData = prepared.directData
-                        activeSourceId = prepared.source.id
-                        _isResolving.value = false
-                        _resolutionStage.value = ResolutionStage.IDLE
-                        if (activeSwitchPrepStartedAtMs > 0L) {
-                            val prepElapsed = (com.example.data.streaming.MonotonicMetrics.nowMs() - activeSwitchPrepStartedAtMs).coerceAtLeast(0L)
-                            metricsTracker.recordEpisodeSwitchPrep(prepElapsed)
-                        }
-
-                        _externalSubtitles.value = emptyList()
-                        viewModelScope.launch {
-                            val bgSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
-                                runCatching {
-                                    withTimeoutOrNull(3000L) {
-                                        mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
-                                    }
-                                }.getOrNull()
-                            }.orEmpty()
-                            if (bgSubs.isNotEmpty() && requestGeneration == playbackGeneration) {
-                                _externalSubtitles.value = bgSubs
-                            }
-                        }
-                        val extSubTracks = emptyList<PlayerManager.ExternalSubtitleTrack>()
-
-                        playerManager.initializePlayer(
-                            directData = prepared.directData,
-                            startPositionMs = lastSavedPos,
-                            onPlaybackFailed = null,
-                            onRetryNeeded = {},
-                            onFailureSignal = { reason ->
-                                handlePlaybackFailureSignal(
-                                    targetAnimeId = animeId,
-                                    episode = episode,
-                                    source = prepared.source,
-                                    candidates = preparedCandidates,
-                                    candidateIndex = 0,
-                                    currentDirectData = prepared.directData,
-                                    resolvedFromCache = true,
-                                    lastSavedPos = lastSavedPos,
-                                    requestGeneration = requestGeneration,
-                                    reason = reason,
-                                    discardPrepared = true
-                                )
-                            },
-                            providerName = prepared.source.displayProviderName,
-                            sessionIdentity = PlayerManager.PlaybackSessionIdentity(animeId, episode.seasonNumber, episode.id, requestGeneration),
-                            sourceQuality = prepared.source.quality,
-                            resolveDurationMs = 0L,
-                            cacheTier = "PRE_RESOLVED",
-                            externalSubtitles = extSubTracks
-                        )
-                        preResolveManager.slideWindow(
-                            animeId = animeId,
-                            currentEpisode = episode,
-                            allEpisodes = allEpisodes.value,
-                            isMovie = false,
-                            preferredSourceId = prepared.source.id
-                        )
-                        return@launch
-                    } else {
-                        metricsTracker.recordReadyQueueMiss()
+                    val preparedCandidates = prepared.candidates.ifEmpty { listOf(prepared.source) }
+                    _activeSource.value = prepared.source
+                    _availableSources.value = preparedCandidates
+                    activeDirectData = prepared.directData
+                    activeSourceId = prepared.source.id
+                    _isResolving.value = false
+                    _resolutionStage.value = ResolutionStage.IDLE
+                    if (activeSwitchPrepStartedAtMs > 0L) {
+                        val prepElapsed = (com.example.data.streaming.MonotonicMetrics.nowMs() - activeSwitchPrepStartedAtMs).coerceAtLeast(0L)
+                        metricsTracker.recordEpisodeSwitchPrep(prepElapsed)
                     }
+
+                    _externalSubtitles.value = emptyList()
+                    viewModelScope.launch {
+                        val bgSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
+                            runCatching {
+                                withTimeoutOrNull(3000L) {
+                                    mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
+                                }
+                            }.getOrNull()
+                        }.orEmpty()
+                        if (bgSubs.isNotEmpty() && requestGeneration == playbackGeneration) {
+                            _externalSubtitles.value = bgSubs
+                        }
+                    }
+                    val extSubTracks = emptyList<PlayerManager.ExternalSubtitleTrack>()
+
+                    playerManager.initializePlayer(
+                        directData = prepared.directData,
+                        startPositionMs = lastSavedPos,
+                        onPlaybackFailed = null,
+                        onRetryNeeded = {},
+                        onFailureSignal = { reason ->
+                            handlePlaybackFailureSignal(
+                                targetAnimeId = animeId,
+                                episode = episode,
+                                source = prepared.source,
+                                candidates = preparedCandidates,
+                                candidateIndex = 0,
+                                currentDirectData = prepared.directData,
+                                resolvedFromCache = true,
+                                lastSavedPos = lastSavedPos,
+                                requestGeneration = requestGeneration,
+                                reason = reason,
+                                discardPrepared = true
+                            )
+                        },
+                        providerName = prepared.source.displayProviderName,
+                        sessionIdentity = PlayerManager.PlaybackSessionIdentity(animeId, episode.seasonNumber, episode.id, requestGeneration),
+                        sourceQuality = prepared.source.quality,
+                        resolveDurationMs = 0L,
+                        cacheTier = "PRE_RESOLVED",
+                        externalSubtitles = extSubTracks
+                    )
+                    preResolveManager.slideWindow(
+                        animeId = animeId,
+                        currentEpisode = episode,
+                        allEpisodes = allEpisodes.value,
+                        isMovie = isMovieTarget,
+                        preferredSourceId = prepared.source.id
+                    )
+                    return@launch
+                } else {
+                    metricsTracker.recordReadyQueueMiss()
                 }
 
                 // Cache-first resolution: Memory -> Room -> D1/Firestore -> Bounded Concurrent Resolve
