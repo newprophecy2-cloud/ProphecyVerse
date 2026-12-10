@@ -464,40 +464,34 @@ class MovieBoxProphecyApiService(
         episode: Int
     ): List<MovieBoxRelease> = coroutineScope {
         val baseResolutions = listOf(0, 360, 420, 480, 720, 1080)
-        val detailsDeferred = async { runCatching { client.getDetails(subjectId) } }
+        // Fast-path: launch play-info/v2, play-info v1, and resolution=0 resources in parallel.
+        // Do NOT block 9+ seconds on slow upstream /detail or 5+ extra resolution queries when playable streams arrive.
         val playInfoDeferred = async { runCatching { client.getPlayInfo(subjectId, season, episode) } }
-        val resolutionQueries = baseResolutions.map { res ->
-            async { runCatching { client.getEpisodeResources(subjectId, season, episode, resolution = res) } }
+        val playInfoV1Deferred = async { runCatching { client.getPlayInfoV1(subjectId, season, episode) } }
+        val res0Deferred = async { runCatching { client.getEpisodeResources(subjectId, season, episode, resolution = 0) } }
+        val detailsDeferred = async {
+            kotlinx.coroutines.withTimeoutOrNull(3000L) {
+                runCatching { client.getDetails(subjectId) }.getOrNull()
+            }
         }
 
-        val detailsRes = detailsDeferred.await()
         val playInfoRes = playInfoDeferred.await()
-        val initialPayloads = resolutionQueries.mapNotNull { it.await().getOrNull() }
-        val extraResolutions = initialPayloads.flatMap { payload ->
-            MovieBoxAdapter.asList(payload["collectionResolutions"]).mapNotNull { raw ->
-                MovieBoxAdapter.asMap(raw)?.let { MovieBoxAdapter.intVal(it["resolution"]) }
-            }
-        }.distinct().filter { it > 0 && it !in baseResolutions }
-        val extraPayloads = if (extraResolutions.isNotEmpty()) {
-            extraResolutions.map { res ->
-                async { runCatching { client.getEpisodeResources(subjectId, season, episode, resolution = res) } }
-            }.mapNotNull { it.await().getOrNull() }
-        } else {
-            emptyList()
-        }
-        val resourcePayloads = initialPayloads + extraPayloads
+        val playInfoV1Res = playInfoV1Deferred.await()
+        val res0Payload = res0Deferred.await().getOrNull()
+        val detailsJson = detailsDeferred.await()
 
         val releases = ArrayList<MovieBoxRelease>()
+        val previewFallbackReleases = ArrayList<MovieBoxRelease>()
         val seenUrls = HashSet<String>()
 
-        val expectedDuration = resourcePayloads.firstNotNullOfOrNull {
+        val expectedDuration = res0Payload?.let {
             MovieBoxAdapter.extractEpisodeDurationSeconds(it, season, episode)
         }
         val invalidPlayInfoUrls = playInfoRes.getOrNull()?.let {
             MovieBoxAdapter.extractInvalidPlayInfoUrls(it, expectedDuration)
         }.orEmpty()
 
-        detailsRes.getOrNull()?.let { detailsJson ->
+        if (detailsJson != null) {
             for (rel in MovieBoxAdapter.parseDetectorToReleases(detailsJson, season, episode, client.userAgent)) {
                 val base = rel.directUrl?.substringBefore('?').orEmpty()
                 if (base.isEmpty() || seenUrls.add(base)) {
@@ -506,127 +500,77 @@ class MovieBoxProphecyApiService(
             }
         }
 
-        val v2Items = resourcePayloads.flatMap { payload ->
-            MovieBoxAdapter.asList(payload["list"]).mapNotNull { MovieBoxAdapter.asMap(it) }
-        }
-        val usableV2Items = v2Items.filter { item ->
-            val link = MovieBoxAdapter.str(item["resourceLink"] ?: item["url"])
-            !link.isNullOrEmpty() && !MovieBoxAdapter.isDeprecationNoticeUrl(link)
-        }
-        val v2UsableResolutions = usableV2Items.mapNotNull { item ->
-            MovieBoxAdapter.intVal(item["resolution"])?.takeIf { it > 0 }
-        }.toSet()
-        val allTargetResolutions = (baseResolutions + extraResolutions).distinct()
-        val missingV1Resolutions = allTargetResolutions.filter { it > 0 && it !in v2UsableResolutions }
-        val v1QueryResolutions = when {
-            usableV2Items.isEmpty() -> (listOf(0) + missingV1Resolutions).distinct()
-            missingV1Resolutions.isNotEmpty() -> missingV1Resolutions
-            else -> emptyList()
-        }
-        val v1Items: List<Map<String, Any?>> = if (v1QueryResolutions.isEmpty()) {
-            emptyList()
-        } else {
-            val startPage = ((episode - 1).coerceAtLeast(0) / 20) + 1
-            val pagesToTry = listOf(startPage, 1, 2, 3).distinct()
-            v1QueryResolutions.map { targetRes ->
-                async {
-                    val collected = ArrayList<Map<String, Any?>>()
-                    for (p in pagesToTry) {
-                        val fallbackPayload = runCatching {
-                            client.getResourcesFallback(
-                                subjectId = subjectId,
-                                season = season,
-                                episode = episode,
-                                resolution = targetRes,
-                                page = p
-                            )
-                        }.getOrNull() ?: continue
-                        val pageList = MovieBoxAdapter.asList(fallbackPayload["list"])
-                            .mapNotNull { MovieBoxAdapter.asMap(it) }
-                        collected.addAll(pageList)
-                        val hasExact = pageList.any { item ->
-                            val itemSe = MovieBoxAdapter.intVal(item["se"])
-                            val itemEp = MovieBoxAdapter.intVal(item["ep"])
-                            val link = MovieBoxAdapter.str(item["resourceLink"] ?: item["url"])
-                            (season == 0 && episode == 0 || (itemSe == season && itemEp == episode)) &&
-                                !link.isNullOrEmpty() &&
-                                !MovieBoxAdapter.isDeprecationNoticeUrl(link)
-                        }
-                        if (hasExact || pageList.isEmpty()) break
-                    }
-                    collected
+        suspend fun processResourceItems(items: List<Map<String, Any?>>) {
+            for (itemMap in items) {
+                var rel = MovieBoxAdapter.parseResourceItemToRelease(itemMap)
+                if ((season != 0 || episode != 0) &&
+                    (rel.season != season || rel.episode != episode)
+                ) {
+                    continue
                 }
-            }.flatMap { it.await() }
-        }
-        val resourceItems: List<Map<String, Any?>> = usableV2Items + v1Items
-
-        val previewFallbackReleases = ArrayList<MovieBoxRelease>()
-        for (itemMap in resourceItems) {
-            var rel = MovieBoxAdapter.parseResourceItemToRelease(itemMap)
-            if ((season != 0 || episode != 0) &&
-                (rel.season != season || rel.episode != episode)
-            ) {
-                safeLogW("skip resItem se/ep mismatch: want=($season,$episode) got=(${rel.season},${rel.episode}) link=${itemMap["resourceLink"]?.toString()?.take(60)}")
-                continue
-            }
-            if (rel.mirrors.isEmpty()) {
-                val origin = MovieBoxAdapter.str(itemMap["resourceLink"] ?: itemMap["url"])
-                    ?.takeIf { MovieBoxAdapter.isDeprecationNoticeUrl(it) }
-                val resId = rel.resourceId
-                if (resId != null && origin != null) {
-                    val posPayload = runCatching {
-                        client.getResourcePosition(subjectId, resId, origin)
-                    }.getOrNull()
-                    if (posPayload != null) {
-                        val recovered = MovieBoxAdapter.parseResourcePositionToRelease(
-                            posPayload,
-                            rel,
-                            client.userAgent
-                        )
-                        if (recovered != null) {
-                            rel = recovered
+                if (rel.mirrors.isEmpty()) {
+                    val origin = MovieBoxAdapter.str(itemMap["resourceLink"] ?: itemMap["url"])
+                        ?.takeIf { MovieBoxAdapter.isDeprecationNoticeUrl(it) }
+                    val resId = rel.resourceId
+                    if (resId != null && origin != null) {
+                        val posPayload = runCatching {
+                            client.getResourcePosition(subjectId, resId, origin)
+                        }.getOrNull()
+                        if (posPayload != null) {
+                            val recovered = MovieBoxAdapter.parseResourcePositionToRelease(
+                                posPayload,
+                                rel,
+                                client.userAgent
+                            )
+                            if (recovered != null) {
+                                rel = recovered
+                            }
                         }
                     }
+                } else {
+                    rel = rel.copy(
+                        mirrors = rel.mirrors.map { m ->
+                            val isBcdn = MovieBoxAdapter.isBcdnNoRefererHost(m.url)
+                            if (m.headers.isEmpty()) {
+                                m.copy(
+                                    directFile = true,
+                                    headers = if (isBcdn) {
+                                        mapOf("User-Agent" to client.userAgent)
+                                    } else {
+                                        mapOf(
+                                            "Referer" to MovieBoxClient.STREAM_REFERER,
+                                            "User-Agent" to client.userAgent
+                                        )
+                                    }
+                                )
+                            } else if (isBcdn && m.headers.keys.any { it.equals("Referer", ignoreCase = true) }) {
+                                m.copy(headers = m.headers.filterKeys { !it.equals("Referer", ignoreCase = true) })
+                            } else m
+                        }
+                    )
                 }
-            } else {
-                // Ensure User-Agent is attached; omit Referer on bcdn* direct MP4 hosts (which return HTTP 429 with Referer)
-                rel = rel.copy(
-                    mirrors = rel.mirrors.map { m ->
-                        val isBcdn = MovieBoxAdapter.isBcdnNoRefererHost(m.url)
-                        if (m.headers.isEmpty()) {
-                            m.copy(
-                                directFile = true,
-                                headers = if (isBcdn) {
-                                    mapOf("User-Agent" to client.userAgent)
-                                } else {
-                                    mapOf(
-                                        "Referer" to MovieBoxClient.STREAM_REFERER,
-                                        "User-Agent" to client.userAgent
-                                    )
-                                }
-                            )
-                        } else if (isBcdn && m.headers.keys.any { it.equals("Referer", ignoreCase = true) }) {
-                            m.copy(headers = m.headers.filterKeys { !it.equals("Referer", ignoreCase = true) })
-                        } else m
+                if (rel.mirrors.isEmpty()) continue
+                val base = rel.directUrl?.substringBefore('?').orEmpty()
+                val isPreviewMirror = base.contains("/preview/", ignoreCase = true) || (base.isNotEmpty() && base in invalidPlayInfoUrls)
+                if (isPreviewMirror) {
+                    if (base.isEmpty() || seenUrls.add(base)) {
+                        previewFallbackReleases.add(rel)
                     }
-                )
-            }
-            if (rel.mirrors.isEmpty()) {
-                safeLogW("skip resItem empty mirrors: se=${rel.season} ep=${rel.episode} rawLink=${itemMap["resourceLink"]?.toString()?.take(60)}")
-                continue
-            }
-            val base = rel.directUrl?.substringBefore('?').orEmpty()
-            val isPreviewMirror = base.contains("/preview/", ignoreCase = true) || (base.isNotEmpty() && base in invalidPlayInfoUrls)
-            if (isPreviewMirror) {
+                    continue
+                }
                 if (base.isEmpty() || seenUrls.add(base)) {
-                    previewFallbackReleases.add(rel)
+                    releases.add(rel)
                 }
-                continue
-            }
-            if (base.isEmpty() || seenUrls.add(base)) {
-                releases.add(rel)
             }
         }
+
+        val res0Items = res0Payload?.let { payload ->
+            MovieBoxAdapter.asList(payload["list"]).mapNotNull { MovieBoxAdapter.asMap(it) }.filter { item ->
+                val link = MovieBoxAdapter.str(item["resourceLink"] ?: item["url"])
+                !link.isNullOrEmpty() && !MovieBoxAdapter.isDeprecationNoticeUrl(link)
+            }
+        }.orEmpty()
+        processResourceItems(res0Items)
 
         playInfoRes.getOrNull()?.let { playInfoJson ->
             for (rel in MovieBoxAdapter.parsePlayInfoToReleases(playInfoJson, season, episode, client.userAgent)) {
@@ -643,25 +587,69 @@ class MovieBoxProphecyApiService(
                 }
             }
         }
-        // When play-info/v2 returns only 15-min /preview/ clips (Ep 3+) and no full direct/play-info stream exists,
-        // query play-info v1 which returns full-duration (23+ min) 480p streams without the VIP preview cap.
-        if (releases.isEmpty() || previewFallbackReleases.isNotEmpty()) {
-            val v1Res = runCatching { client.getPlayInfoV1(subjectId, season, episode) }
-            v1Res.onFailure { safeLogW("getPlayInfoV1($subjectId, $season, $episode) failed: ${it.message}") }
-            val playInfoV1Json = v1Res.getOrNull()
-            if (playInfoV1Json != null) {
-                val invalidV1 = MovieBoxAdapter.extractInvalidPlayInfoUrls(playInfoV1Json, expectedDuration)
-                val v1Parsed = MovieBoxAdapter.parsePlayInfoToReleases(playInfoV1Json, season, episode, client.userAgent)
-                safeLogW("getPlayInfoV1($subjectId, $season, $episode) rawStreams=${MovieBoxAdapter.asList(playInfoV1Json["streams"]).size} parsed=${v1Parsed.size} invalid=${invalidV1.size}")
-                for (rel in v1Parsed) {
-                    val base = rel.directUrl?.substringBefore('?').orEmpty()
-                    if (base.isNotEmpty() && base in invalidV1) continue
-                    if (base.isEmpty() || seenUrls.add(base)) {
-                        releases.add(rel)
-                    }
+
+        playInfoV1Res.getOrNull()?.let { playInfoV1Json ->
+            val invalidV1 = MovieBoxAdapter.extractInvalidPlayInfoUrls(playInfoV1Json, expectedDuration)
+            val v1Parsed = MovieBoxAdapter.parsePlayInfoToReleases(playInfoV1Json, season, episode, client.userAgent)
+            for (rel in v1Parsed) {
+                val base = rel.directUrl?.substringBefore('?').orEmpty()
+                if (base.isNotEmpty() && base in invalidV1) continue
+                if (base.isEmpty() || seenUrls.add(base)) {
+                    releases.add(rel)
                 }
             }
         }
+
+        // Slow-path fallback: ONLY query extra resolutions & v1 resource pages if fast-path found zero full streams.
+        if (releases.isEmpty()) {
+            val otherResolutions = baseResolutions.filter { it != 0 }
+            val extraPayloads = otherResolutions.map { res ->
+                async { runCatching { client.getEpisodeResources(subjectId, season, episode, resolution = res) } }
+            }.mapNotNull { it.await().getOrNull() }
+            val usableExtra = extraPayloads.flatMap { payload ->
+                MovieBoxAdapter.asList(payload["list"]).mapNotNull { MovieBoxAdapter.asMap(it) }
+            }.filter { item ->
+                val link = MovieBoxAdapter.str(item["resourceLink"] ?: item["url"])
+                !link.isNullOrEmpty() && !MovieBoxAdapter.isDeprecationNoticeUrl(link)
+            }
+            processResourceItems(usableExtra)
+
+            if (releases.isEmpty()) {
+                val startPage = ((episode - 1).coerceAtLeast(0) / 20) + 1
+                val pagesToTry = listOf(startPage, 1, 2).distinct()
+                val v1Items = listOf(0, 720, 480).map { targetRes ->
+                    async {
+                        val collected = ArrayList<Map<String, Any?>>()
+                        for (p in pagesToTry) {
+                            val fallbackPayload = runCatching {
+                                client.getResourcesFallback(
+                                    subjectId = subjectId,
+                                    season = season,
+                                    episode = episode,
+                                    resolution = targetRes,
+                                    page = p
+                                )
+                            }.getOrNull() ?: continue
+                            val pageList = MovieBoxAdapter.asList(fallbackPayload["list"])
+                                .mapNotNull { MovieBoxAdapter.asMap(it) }
+                            collected.addAll(pageList)
+                            val hasExact = pageList.any { item ->
+                                val itemSe = MovieBoxAdapter.intVal(item["se"])
+                                val itemEp = MovieBoxAdapter.intVal(item["ep"])
+                                val link = MovieBoxAdapter.str(item["resourceLink"] ?: item["url"])
+                                (season == 0 && episode == 0 || (itemSe == season && itemEp == episode)) &&
+                                    !link.isNullOrEmpty() &&
+                                    !MovieBoxAdapter.isDeprecationNoticeUrl(link)
+                            }
+                            if (hasExact || pageList.isEmpty()) break
+                        }
+                        collected
+                    }
+                }.flatMap { it.await() }
+                processResourceItems(v1Items)
+            }
+        }
+
         if (releases.isEmpty() && previewFallbackReleases.isNotEmpty() && (expectedDuration == null || expectedDuration <= 960L)) {
             releases.addAll(previewFallbackReleases)
         }
@@ -672,7 +660,7 @@ class MovieBoxProphecyApiService(
                 .thenByDescending { it.resolutionNumber }
                 .thenByDescending { it.sizeBytes ?: 0L }
         )
-        safeLogW("collect($subjectId, s$season, e$episode): v2=${v2Items.size} res=${resourceItems.size} rel=${releases.size} first=${releases.firstOrNull()?.directUrl?.take(60)}")
+        safeLogW("collect($subjectId, s$season, e$episode): res0=${res0Items.size} rel=${releases.size} first=${releases.firstOrNull()?.directUrl?.take(60)}")
         releases
     }
 
