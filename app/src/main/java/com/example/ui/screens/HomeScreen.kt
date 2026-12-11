@@ -58,7 +58,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.example.feature.manga.presentation.MangaModuleScreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -345,26 +347,61 @@ fun HomeScreen(
                 }
             }
 
-            // MovieBox Underline Category Tabs (magic_indicator from fragment_home.xml)
-            MovieBoxUnderlineTabBar(
-                tabs = categoryTabs.map { it.second },
-                selectedIndex = selectedTabIndex,
-                onTabSelected = { idx ->
-                    browseMoreSection = null
-                    viewModel.selectCategory(categoryTabs[idx].first)
-                },
-                itemModifierProvider = { idx ->
-                    Modifier.testTag("chip_category_${categoryTabs[idx].first}")
-                }
-            )
+            var homeRootSection by rememberSaveable { mutableStateOf("CONTENT") }
 
-            PullToRefreshBox(
-                isRefreshing = isRefreshing,
-                onRefresh = { viewModel.refreshHome() },
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("home_screen")
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                listOf("CONTENT" to "Content", "MANGA" to "Manga").forEach { (key, label) ->
+                    val active = homeRootSection == key
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (active) Color(0xFF6440A4) else SurfaceVariantDark.copy(alpha = 0.7f),
+                        border = BorderStroke(0.5.dp, if (active) Color(0xFFA855F7) else Color.White.copy(alpha = 0.1f)),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { homeRootSection = key }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                color = if (active) Color.White else TextSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (homeRootSection == "MANGA") {
+                MangaModuleScreen()
+            } else {
+                // MovieBox Underline Category Tabs (magic_indicator from fragment_home.xml)
+                MovieBoxUnderlineTabBar(
+                    tabs = categoryTabs.map { it.second },
+                    selectedIndex = selectedTabIndex,
+                    onTabSelected = { idx ->
+                        browseMoreSection = null
+                        viewModel.selectCategory(categoryTabs[idx].first)
+                    },
+                    itemModifierProvider = { idx ->
+                        Modifier.testTag("chip_category_${categoryTabs[idx].first}")
+                    }
+                )
+
+                PullToRefreshBox(
+                    isRefreshing = isRefreshing,
+                    onRefresh = { viewModel.refreshHome() },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("home_screen")
+                ) {
                 if (browseMoreSection != null) {
                     val (secTitle, secItems) = browseMoreSection!!
                     LazyColumn(
@@ -630,6 +667,7 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
