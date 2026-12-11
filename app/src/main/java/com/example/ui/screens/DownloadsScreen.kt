@@ -130,7 +130,8 @@ fun groupDownloads(items: List<DownloadEntry>): List<DownloadAnimeGroup> {
 fun DownloadsScreen(
     viewModel: DownloadsViewModel,
     onPlayOffline: (String, String) -> Unit,
-    onAnimeClick: (String) -> Unit
+    onAnimeClick: (String) -> Unit,
+    onGoToMangaDownloads: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
@@ -205,6 +206,18 @@ fun DownloadsScreen(
                     color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
                     trackColor = SurfaceHighlight
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Button(
+                onClick = onGoToMangaDownloads,
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6440A4)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Download, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Go to Manga Download", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
         }
 

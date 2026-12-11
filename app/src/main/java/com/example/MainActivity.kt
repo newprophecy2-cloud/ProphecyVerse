@@ -70,6 +70,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.notice.NoticeManager
+import com.example.feature.manga.presentation.MangaDownloadManagerScreen
 import com.example.ui.components.BilingualNoticeDialog
 import com.example.ui.navigation.Screen
 import com.example.ui.screens.DownloadsScreen
@@ -664,7 +665,17 @@ fun MainAppNav(
                     },
                     onAnimeClick = { aId ->
                         navigateToWatch(aId)
+                    },
+                    onGoToMangaDownloads = {
+                        navController.navigate(Screen.MangaDownloads.route)
                     }
+                )
+            }
+
+            composable(Screen.MangaDownloads.route) {
+                MangaDownloadManagerScreen(
+                    onBack = { navController.popBackStack() },
+                    onUpgradeToPremium = { navController.navigate(Screen.PremiumCenter.route) }
                 )
             }
 

@@ -22,6 +22,21 @@ enum class MangaReaderBg(val label: String, val colorHex: Long) {
     SEPIA("Warm Sepia", 0xFF2B231A),
 }
 
+enum class MangaDownloadStatus {
+    QUEUED,
+    DOWNLOADING,
+    PAUSED,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+}
+
+enum class MangaIntegrityStatus {
+    PENDING,
+    VERIFIED,
+    CORRUPTED,
+}
+
 enum class MangaSidebarDest(val label: String, val group: String) {
     DISCOVER("Discover", "DISCOVER"),
     TRENDING("Trending", "DISCOVER"),
@@ -58,10 +73,16 @@ data class MangaLanguageOption(
     val nativeName: String,
 )
 
+data class ChapterLanguageOption(
+    val lang: String,
+    val chapterId: String,
+    val chapter: String,
+    val pagesCount: Int,
+)
+
 object MangaLanguages {
     val ALL = listOf(
-        MangaLanguageOption("all", "All Languages", "All"),
-        MangaLanguageOption("en", "English", "English"),
+        MangaLanguageOption("en", "English", "English (Default)"),
         MangaLanguageOption("ja", "Japanese", "日本語"),
         MangaLanguageOption("ko", "Korean", "한국어"),
         MangaLanguageOption("zh", "Chinese", "中文"),
@@ -113,6 +134,7 @@ data class MangaSeries(
 
 data class MangaChapter(
     val id: String,
+    val providerId: String = "mangadex",
     val chapter: String,
     val volume: String = "",
     val title: String = "",
@@ -124,8 +146,17 @@ data class MangaChapter(
 
 data class MangaChapterPages(
     val chapterId: String,
+    val providerId: String = "mangadex",
     val pages: List<String>,
     val pagesDataSaver: List<String> = emptyList(),
+)
+
+data class MangaChapterPageResult(
+    val chapters: List<MangaChapter>,
+    val total: Int,
+    val offset: Int,
+    val hasMore: Boolean,
+    val isIncomplete: Boolean = false,
 )
 
 data class MangaHomeData(
@@ -183,14 +214,23 @@ data class MangaUpdateEvent(
 )
 
 data class MangaChapterDownload(
+    val providerId: String = "mangadex",
     val mangaId: String,
     val mangaTitle: String,
     val chapterId: String,
     val chapterNum: String,
+    val lang: String = "en",
     val downloadedPages: Int,
     val totalPages: Int,
     val bytesSize: Long,
-    val completed: Boolean,
-    val paused: Boolean = false,
+    val status: MangaDownloadStatus = MangaDownloadStatus.QUEUED,
+    val integrityStatus: MangaIntegrityStatus = MangaIntegrityStatus.PENDING,
+    val errorMessage: String? = null,
     val localPaths: List<String> = emptyList(),
-)
+    val updatedAtMs: Long = System.currentTimeMillis(),
+) {
+    val key: String get() = "${providerId}_${chapterId}_${lang}"
+    val completed: Boolean get() = status == MangaDownloadStatus.COMPLETED && integrityStatus == MangaIntegrityStatus.VERIFIED
+    val paused: Boolean get() = status == MangaDownloadStatus.PAUSED
+    val progressFraction: Float get() = if (totalPages > 0) (downloadedPages.toFloat() / totalPages.toFloat()).coerceIn(0f, 1f) else 0f
+}

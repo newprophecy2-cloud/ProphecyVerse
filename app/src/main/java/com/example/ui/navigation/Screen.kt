@@ -8,6 +8,7 @@ sealed class Screen(val route: String, val title: String) {
     data object Library : Screen("library", "Library")
     data object History : Screen("history", "History")
     data object Downloads : Screen("downloads", "Downloads")
+    data object MangaDownloads : Screen("manga_downloads", "Manga Downloads")
     data object Profile : Screen("profile", "Profile")
     data object Settings : Screen("settings", "Settings")
     data object PremiumCenter : Screen("premium_center", "Premium Center")

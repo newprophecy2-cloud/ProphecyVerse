@@ -11,11 +11,24 @@ import org.json.JSONObject
 class MangaRepository(private val appContext: Context) {
 
     private val prefs = appContext.getSharedPreferences("pv_manga_cache", Context.MODE_PRIVATE)
+    private val defaultAdapter = CloudflareMangaDexAdapter(appContext)
+    private val adapters: Map<String, MangaProviderAdapter> = mapOf(
+        defaultAdapter.providerId to defaultAdapter
+    )
 
-    fun getSelectedLanguage(): String = prefs.getString("selected_lang", "en") ?: "en"
+    private data class CachedSearch(val items: List<MangaSeries>, val total: Int, val ts: Long)
+    private val searchCacheLock = Any()
+    private val searchCache = object : LinkedHashMap<String, CachedSearch>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearch>?): Boolean = size > 25
+    }
+
+    fun adapterFor(providerId: String): MangaProviderAdapter = adapters[providerId] ?: defaultAdapter
+
+    fun getSelectedLanguage(): String = prefs.getString("selected_lang", "en")?.takeIf { it.isNotBlank() && it != "all" } ?: "en"
 
     fun saveSelectedLanguage(code: String) {
-        prefs.edit().putString("selected_lang", code).apply()
+        val clean = code.takeIf { it.isNotBlank() && it != "all" } ?: "en"
+        prefs.edit().putString("selected_lang", clean).apply()
     }
 
     fun getReaderPrefs(): MangaReaderPrefs {
@@ -67,7 +80,7 @@ class MangaRepository(private val appContext: Context) {
 
     fun getRecentlyViewed(): List<MangaSeries> {
         val raw = prefs.getString("recently_viewed_json", null) ?: return emptyList()
-        return runCatching { parseSeriesList(JSONArray(raw)) }.getOrDefault(emptyList())
+        return runCatching { defaultAdapter.parseSeriesList(JSONArray(raw)) }.getOrDefault(emptyList())
     }
 
     fun recordRecentlyViewed(series: MangaSeries) {
@@ -91,7 +104,7 @@ class MangaRepository(private val appContext: Context) {
     suspend fun getCachedHome(lang: String): MangaHomeData? = withContext(Dispatchers.IO) {
         val raw = prefs.getString("manga_home_${lang}", null) ?: return@withContext null
         val o = runCatching { JSONObject(raw) }.getOrNull() ?: return@withContext null
-        val parsed = parseHome(o.optJSONObject("data"))
+        val parsed = defaultAdapter.parseHome(o.optJSONObject("data"))
         if (parsed.trending.isNotEmpty() || parsed.popularManhwa.isNotEmpty()) parsed else null
     }
 
@@ -101,7 +114,7 @@ class MangaRepository(private val appContext: Context) {
             CloudflareApiClient.get(appContext, "/api/v1/manga/home$q", authenticated = false)
         }.getOrNull()
         if (raw != null && raw.optBoolean("success", false)) {
-            val parsed = parseHome(raw.optJSONObject("data"))
+            val parsed = defaultAdapter.parseHome(raw.optJSONObject("data"))
             if (parsed.trending.isNotEmpty() || parsed.popularManhwa.isNotEmpty() || parsed.latestUpdates.isNotEmpty()) {
                 prefs.edit().putString("manga_home_${lang}", raw.toString()).apply()
                 return@withContext Result.success(parsed to false)
@@ -136,98 +149,51 @@ class MangaRepository(private val appContext: Context) {
         year: String = "",
         sort: String = "followedCount",
         offset: Int = 0,
+        providerId: String = "mangadex",
     ): Result<Pair<List<MangaSeries>, Int>> = withContext(Dispatchers.IO) {
-        val params = buildList {
-            if (query.isNotBlank()) add("q=${Uri.encode(query.trim())}")
-            if (lang.isNotBlank() && lang != "all") add("lang=${Uri.encode(lang)}")
-            if (category.isNotBlank() && !category.equals("All", true)) add("category=${Uri.encode(category)}")
-            if (status.isNotBlank() && !status.equals("All", true)) add("status=${Uri.encode(status)}")
-            if (tagId.isNotBlank()) add("tag=${Uri.encode(tagId)}")
-            if (year.isNotBlank()) add("year=${Uri.encode(year)}")
-            if (sort.isNotBlank()) add("sort=${Uri.encode(sort)}")
-            add("offset=$offset")
-        }.joinToString("&")
-        val raw = runCatching {
-            CloudflareApiClient.get(appContext, "/api/v1/manga/search?$params", authenticated = false)
-        }.getOrNull()
-        val d = raw?.optJSONObject("data")
-        if (raw?.optBoolean("success", false) == true && d != null) {
-            return@withContext Result.success(parseSeriesList(d.optJSONArray("items")) to d.optInt("total", 0))
+        val key = "${providerId}|${query.trim().lowercase()}|$lang|$category|$status|$tagId|$year|$sort|$offset"
+        val now = System.currentTimeMillis()
+        synchronized(searchCacheLock) {
+            val hit = searchCache[key]
+            if (hit != null && (now - hit.ts) < 5 * 60_000L) {
+                return@withContext Result.success(hit.items to hit.total)
+            }
         }
-        Result.failure(IllegalStateException("Search failed. Please retry."))
+        val res = adapterFor(providerId).search(query, lang, category, status, tagId, year, sort, offset)
+        res.onSuccess { (items, total) ->
+            if (items.isNotEmpty()) {
+                synchronized(searchCacheLock) {
+                    searchCache[key] = CachedSearch(items, total, System.currentTimeMillis())
+                }
+            }
+        }
+        res
     }
 
-    suspend fun fetchSeriesDetails(mangaId: String, lang: String): Result<Pair<MangaSeries, List<MangaSeries>>> =
-        withContext(Dispatchers.IO) {
-            val raw = runCatching {
-                CloudflareApiClient.get(
-                    appContext,
-                    "/api/v1/manga/series/${Uri.encode(mangaId)}?lang=${Uri.encode(lang)}",
-                    authenticated = false
-                )
-            }.getOrNull()
-            val d = raw?.optJSONObject("data")
-            val sObj = d?.optJSONObject("series")
-            if (raw?.optBoolean("success", false) == true && sObj != null) {
-                return@withContext Result.success(parseSeries(sObj) to parseSeriesList(d.optJSONArray("related")))
-            }
-            Result.failure(IllegalStateException("Unable to load Manga details."))
-        }
+    suspend fun fetchSeriesDetails(mangaId: String, lang: String, providerId: String = "mangadex"): Result<Pair<MangaSeries, List<MangaSeries>>> =
+        adapterFor(providerId).fetchSeriesDetails(mangaId, lang)
 
-    suspend fun fetchChapters(
+    suspend fun fetchChaptersPage(
         mangaId: String,
         lang: String,
         order: String = "desc",
-    ): Result<List<MangaChapter>> = withContext(Dispatchers.IO) {
-        val langQ = if (lang.isNotBlank() && lang != "all") "&lang=${Uri.encode(lang)}" else ""
-        val raw = runCatching {
-            CloudflareApiClient.get(
-                appContext,
-                "/api/v1/manga/series/${Uri.encode(mangaId)}/chapters?order=$order$langQ",
-                authenticated = false
-            )
-        }.getOrNull()
-        val d = raw?.optJSONObject("data")
-        if (raw?.optBoolean("success", false) == true && d != null) {
-            val arr = d.optJSONArray("chapters") ?: JSONArray()
-            val list = List(arr.length()) { i ->
-                val c = arr.optJSONObject(i) ?: JSONObject()
-                MangaChapter(
-                    id = c.optString("id", ""),
-                    chapter = c.optString("chapter", "0"),
-                    volume = c.optString("volume", ""),
-                    title = c.optString("title", ""),
-                    translatedLanguage = c.optString("translatedLanguage", "en"),
-                    pagesCount = c.optInt("pagesCount", 0),
-                    publishAt = c.optString("publishAt", ""),
-                    scanlationGroup = c.optString("scanlationGroup", ""),
-                )
-            }.filter { it.id.isNotBlank() }
-            return@withContext Result.success(list)
-        }
-        Result.failure(IllegalStateException("Failed to load chapters."))
-    }
+        offset: Int = 0,
+        providerId: String = "mangadex",
+    ): Result<MangaChapterPageResult> =
+        adapterFor(providerId).fetchChaptersPage(mangaId, lang, order, offset)
 
-    suspend fun fetchChapterPages(chapterId: String): Result<MangaChapterPages> = withContext(Dispatchers.IO) {
-        val raw = runCatching {
-            CloudflareApiClient.get(
-                appContext,
-                "/api/v1/manga/chapter/${Uri.encode(chapterId)}/pages",
-                authenticated = false
-            )
-        }.getOrNull()
-        val d = raw?.optJSONObject("data")
-        if (raw?.optBoolean("success", false) == true && d != null) {
-            val pArr = d.optJSONArray("pages") ?: JSONArray()
-            val sArr = d.optJSONArray("pagesDataSaver") ?: JSONArray()
-            val pages = List(pArr.length()) { pArr.optString(it) }.filter { it.startsWith("https://") }
-            val saver = List(sArr.length()) { sArr.optString(it) }.filter { it.startsWith("https://") }
-            if (pages.isNotEmpty() || saver.isNotEmpty()) {
-                return@withContext Result.success(MangaChapterPages(chapterId, pages, saver))
-            }
-        }
-        Result.failure(IllegalStateException("Chapter pages unavailable right now."))
-    }
+    suspend fun fetchChapterLanguages(
+        mangaId: String,
+        chapterNum: String,
+        providerId: String = "mangadex",
+    ): Result<List<ChapterLanguageOption>> =
+        adapterFor(providerId).fetchChapterLanguages(mangaId, chapterNum)
+
+    suspend fun fetchChapterPages(
+        chapterId: String,
+        providerId: String = "mangadex",
+    ): Result<MangaChapterPages> =
+        adapterFor(providerId).fetchChapterPages(chapterId)
 
     suspend fun fetchUpdates(): List<MangaUpdateEvent> = withContext(Dispatchers.IO) {
         val raw = runCatching {
@@ -249,7 +215,40 @@ class MangaRepository(private val appContext: Context) {
         }.filter { it.mangaId.isNotBlank() }
     }
 
-    // ==================== LIBRARY & LAST READ (Account-Isolated + Cloud Sync) ====================
+    // ==================== D1 DOWNLOAD METADATA SYNC ====================
+
+    suspend fun syncDownloadMetadataRemote(dl: MangaChapterDownload) = withContext(Dispatchers.IO) {
+        runCatching {
+            CloudflareApiClient.post(
+                appContext,
+                "/api/v1/manga/downloads",
+                JSONObject().apply {
+                    put("providerId", dl.providerId)
+                    put("seriesId", dl.mangaId)
+                    put("seriesTitle", dl.mangaTitle)
+                    put("chapterId", dl.chapterId)
+                    put("chapterNum", dl.chapterNum)
+                    put("lang", dl.lang)
+                    put("pageCount", dl.totalPages)
+                    put("bytesSize", dl.bytesSize)
+                    put("downloadStatus", dl.status.name)
+                    put("integrityStatus", dl.integrityStatus.name)
+                },
+                authenticated = true
+            )
+        }
+    }
+
+    suspend fun deleteDownloadMetadataRemote(chapterId: String, lang: String) = withContext(Dispatchers.IO) {
+        runCatching {
+            CloudflareApiClient.delete(
+                appContext,
+                "/api/v1/manga/downloads/${Uri.encode(chapterId)}?lang=${Uri.encode(lang)}"
+            )
+        }
+    }
+
+    // ==================== LIBRARY & LAST READ ====================
 
     fun getLocalLibrary(accountKey: String): List<MangaLibraryEntry> {
         val raw = prefs.getString("library_$accountKey", null) ?: return emptyList()
@@ -360,55 +359,6 @@ class MangaRepository(private val appContext: Context) {
                 authenticated = true
             )
         }
-    }
-
-    private fun parseHome(d: JSONObject?): MangaHomeData {
-        if (d == null) return MangaHomeData()
-        return MangaHomeData(
-            trending = parseSeriesList(d.optJSONArray("trending")),
-            popularManga = parseSeriesList(d.optJSONArray("popularManga")),
-            popularManhwa = parseSeriesList(d.optJSONArray("popularManhwa")),
-            popularManhua = parseSeriesList(d.optJSONArray("popularManhua")),
-            latestUpdates = parseSeriesList(d.optJSONArray("latestUpdates")),
-            recentlyAdded = parseSeriesList(d.optJSONArray("recentlyAdded")),
-            topRated = parseSeriesList(d.optJSONArray("topRated")),
-            ongoing = parseSeriesList(d.optJSONArray("ongoing")),
-            completed = parseSeriesList(d.optJSONArray("completed")),
-            recommended = parseSeriesList(d.optJSONArray("recommended")),
-        )
-    }
-
-    private fun parseSeriesList(arr: JSONArray?): List<MangaSeries> {
-        if (arr == null) return emptyList()
-        return List(arr.length()) { i -> parseSeries(arr.optJSONObject(i) ?: JSONObject()) }.filter { it.id.isNotBlank() }
-    }
-
-    private fun parseSeries(o: JSONObject): MangaSeries {
-        val altArr = o.optJSONArray("altTitles") ?: JSONArray()
-        val genArr = o.optJSONArray("genres") ?: JSONArray()
-        val langArr = o.optJSONArray("availableLanguages") ?: JSONArray()
-        val mode = runCatching {
-            MangaReadingMode.valueOf(o.optString("defaultReadingMode", "VERTICAL"))
-        }.getOrDefault(MangaReadingMode.VERTICAL)
-        return MangaSeries(
-            id = o.optString("id", ""),
-            providerId = o.optString("providerId", "mangadex"),
-            title = o.optString("title", "Untitled"),
-            altTitles = List(altArr.length()) { altArr.optString(it) }.filter { it.isNotBlank() },
-            synopsis = o.optString("synopsis", ""),
-            coverUrl = o.optString("coverUrl", ""),
-            author = o.optString("author", ""),
-            artist = o.optString("artist", ""),
-            genres = List(genArr.length()) { genArr.optString(it) }.filter { it.isNotBlank() },
-            originalLanguage = o.optString("originalLanguage", "ja"),
-            category = o.optString("category", "Manga"),
-            publicationStatus = o.optString("publicationStatus", "ongoing"),
-            year = if (o.isNull("year") || o.optInt("year", 0) == 0) null else o.optInt("year"),
-            availableLanguages = List(langArr.length()) { langArr.optString(it) }.filter { it.isNotBlank() },
-            latestChapter = o.optString("latestChapter", ""),
-            defaultReadingMode = mode,
-            updatedAt = o.optString("updatedAt", ""),
-        )
     }
 
     private fun parseLibraryEntry(o: JSONObject): MangaLibraryEntry {

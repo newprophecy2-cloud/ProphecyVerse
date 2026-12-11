@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -26,11 +27,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.example.data.membership.MembershipRepository
+import com.example.data.membership.MembershipStatus
+import com.example.data.membership.MembershipTier
 import com.example.feature.manga.data.*
 import kotlinx.coroutines.launch
 
@@ -41,11 +47,99 @@ private val MgAccent = Color(0xFFA855F7)
 private val MgMuted = Color(0xFFA1A1B5)
 
 @Composable
+fun MangaPremiumLockView(
+    isExpired: Boolean,
+    onUpgrade: () -> Unit,
+    onRefresh: suspend () -> Unit,
+    onBack: (() -> Unit)? = null,
+) {
+    val scope = rememberCoroutineScope()
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MgBg)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        if (onBack != null) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+            }
+        }
+        Surface(
+            color = MgCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, MgAccent.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = MgAccent, modifier = Modifier.size(44.dp))
+                Text(
+                    text = if (isExpired) "Premium Subscription Expired" else "Manga is Premium-Only",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Upgrade to Premium or NP-VIP to unlock full Manga & Manhwa chapters, multi-language downloads, and offline reading.",
+                    color = MgMuted,
+                    fontSize = 12.5.sp,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = onUpgrade,
+                    colors = ButtonDefaults.buttonColors(containerColor = MgPurple),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Upgrade to Premium", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { scope.launch { onRefresh() } },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Refresh Entitlement", color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun MangaModuleScreen(
     initialDeepLinkMangaId: String? = null,
     initialDeepLinkChapterId: String? = null,
+    onUpgradeToPremium: () -> Unit = {},
     vm: MangaViewModel = viewModel(),
 ) {
+    val context = LocalContext.current
+    val membershipRepo = remember { MembershipRepository.getInstance(context) }
+    val entitlement by membershipRepo.entitlement.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        membershipRepo.refreshAll(forceConfigRefresh = false)
+    }
+
+    val effectiveTier = entitlement.effectiveTier()
+    val isExpiredOrRevoked = entitlement.status == MembershipStatus.EXPIRED || entitlement.status == MembershipStatus.REVOKED
+    val hasPremiumAccess = !isExpiredOrRevoked && (effectiveTier == MembershipTier.PREMIUM || effectiveTier == MembershipTier.NP_VIP)
+
+    if (!hasPremiumAccess) {
+        MangaPremiumLockView(
+            isExpired = isExpiredOrRevoked,
+            onUpgrade = onUpgradeToPremium,
+            onRefresh = { membershipRepo.refreshAll(forceConfigRefresh = true) },
+        )
+        return
+    }
+
     val selectedDest by vm.selectedDest.collectAsState()
     val selectedLang by vm.selectedLang.collectAsState()
     val readerPrefs by vm.readerPrefs.collectAsState()
@@ -61,21 +155,28 @@ fun MangaModuleScreen(
     val searchOpen by vm.searchOpen.collectAsState()
     val searchQuery by vm.searchQuery.collectAsState()
     val searchResults by vm.searchResults.collectAsState()
+    val searchTotal by vm.searchTotal.collectAsState()
     val searchLoading by vm.searchLoading.collectAsState()
+    val searchLoadingMore by vm.searchLoadingMore.collectAsState()
     val searchError by vm.searchError.collectAsState()
     val searchHistory by vm.searchHistory.collectAsState()
     val filterCategory by vm.filterCategory.collectAsState()
     val filterStatus by vm.filterStatus.collectAsState()
-    val filterSort by vm.filterSort.collectAsState()
 
     val detailSeries by vm.detailSeries.collectAsState()
     val detailRelated by vm.detailRelated.collectAsState()
     val detailChapters by vm.detailChapters.collectAsState()
-    val detailChapterLang by vm.detailChapterLang.collectAsState()
+    val chaptersTotal by vm.chaptersTotal.collectAsState()
+    val chaptersHasMore by vm.chaptersHasMore.collectAsState()
+    val chaptersLoadingMore by vm.chaptersLoadingMore.collectAsState()
+    val chaptersError by vm.chaptersError.collectAsState()
     val chaptersAsc by vm.chaptersAsc.collectAsState()
     val detailLoading by vm.detailLoading.collectAsState()
 
+    val downloadGate by vm.downloadGate.collectAsState()
     val activeChapter by vm.activeChapter.collectAsState()
+    val activeChapterLang by vm.activeChapterLang.collectAsState()
+    val availableChapterLanguages by vm.availableChapterLanguages.collectAsState()
     val readerPages by vm.readerPages.collectAsState()
     val readerInitialPage by vm.readerInitialPage.collectAsState()
     val readerMode by vm.readerMode.collectAsState()
@@ -88,11 +189,58 @@ fun MangaModuleScreen(
         }
     }
 
+    // Download-First Gate Modal (downloads & verifies full chapter before opening Reader)
+    if (downloadGate != null) {
+        val gate = downloadGate!!
+        val activeDl = downloads.firstOrNull {
+            it.chapterId == gate.chapter.id && it.lang.equals(gate.lang, ignoreCase = true)
+        }
+        AlertDialog(
+            onDismissRequest = vm::dismissDownloadGate,
+            title = { Text("Preparing Chapter ${gate.chapter.chapter}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (gate.error != null) gate.error
+                        else "Downloading ${MangaLanguages.displayName(gate.lang)} pages for verified offline reading...",
+                        fontSize = 13.sp,
+                        color = if (gate.error != null) Color(0xFFFF5C77) else Color.Unspecified
+                    )
+                    if (activeDl != null && gate.error == null) {
+                        LinearProgressIndicator(
+                            progress = { activeDl.progressFraction },
+                            modifier = Modifier.fillMaxWidth().height(6.dp)
+                        )
+                        Text(
+                            text = "${activeDl.downloadedPages} / ${activeDl.totalPages} pages (${(activeDl.progressFraction * 100).toInt()}%)",
+                            fontSize = 12.sp
+                        )
+                    } else if (gate.isDownloading) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                if (gate.error != null) {
+                    Button(onClick = { vm.openChapterDownloadFirst(gate.chapter, gate.lang) }) {
+                        Text("Retry Download")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::dismissDownloadGate) { Text("Cancel") }
+            }
+        )
+    }
+
     // Full-screen Reader when a chapter is open
     if (detailSeries != null && activeChapter != null) {
         MangaReaderScreen(
             series = detailSeries!!,
             chapter = activeChapter!!,
+            activeLang = activeChapterLang,
+            availableLanguages = availableChapterLanguages,
+            downloadedKeys = downloads.filter { it.completed }.map { it.key }.toSet(),
             allChapters = detailChapters,
             pages = readerPages,
             initialPage = readerInitialPage,
@@ -102,11 +250,12 @@ fun MangaModuleScreen(
             error = readerError,
             onModeChange = vm::setReaderMode,
             onPrefsChange = vm::updateReaderPrefs,
-            onSelectChapter = vm::openChapter,
+            onSelectChapter = { ch -> vm.openChapterDownloadFirst(ch) },
+            onSelectLanguage = vm::switchReaderLanguage,
             onProgressChanged = { pageIdx, pct ->
                 vm.saveProgress(detailSeries!!, activeChapter!!, pageIdx, pct, readerMode)
             },
-            onRetry = { vm.openChapter(activeChapter!!) },
+            onRetry = { vm.openChapterDownloadFirst(activeChapter!!, activeChapterLang) },
             onBack = vm::closeReader,
         )
         return
@@ -119,24 +268,28 @@ fun MangaModuleScreen(
             series = detailSeries!!,
             related = detailRelated,
             chapters = detailChapters,
-            selectedLang = detailChapterLang,
+            chaptersTotal = chaptersTotal,
+            chaptersHasMore = chaptersHasMore,
+            chaptersLoadingMore = chaptersLoadingMore,
+            chaptersError = chaptersError,
             chaptersAsc = chaptersAsc,
             loading = detailLoading,
             libraryEntry = library.firstOrNull { it.mangaId == detailSeries!!.id },
             downloads = downloads,
-            onSelectLang = vm::setDetailLanguage,
             onToggleOrder = vm::toggleChapterOrder,
+            onLoadMoreChapters = vm::loadMoreChapters,
+            onRetryChapters = vm::retryLoadChapters,
             onStartOrContinue = {
                 val lib = library.firstOrNull { it.mangaId == detailSeries!!.id }
                 val target = detailChapters.firstOrNull { it.id == lib?.lastChapterId }
                     ?: detailChapters.lastOrNull()
-                if (target != null) vm.openChapter(target)
+                if (target != null) vm.openChapterDownloadFirst(target)
             },
             onToggleBookmark = { vm.toggleBookmark(detailSeries!!) },
             onSetStatus = { st -> vm.setLibraryStatus(detailSeries!!, st) },
             onToggleNotify = { vm.toggleSeriesNotifications(detailSeries!!) },
-            onOpenChapter = vm::openChapter,
-            onDownloadChapter = { ch -> vm.downloadChapter(detailSeries!!, ch) },
+            onOpenChapter = { ch -> vm.openChapterDownloadFirst(ch) },
+            onDownloadChapter = { ch -> vm.downloadChapter(detailSeries!!, ch, "en") },
             onOpenRelated = vm::openSeries,
             onBack = vm::closeSeries,
         )
@@ -155,7 +308,6 @@ fun MangaModuleScreen(
                 .fillMaxSize()
                 .background(MgBg)
         ) {
-            // Manga Header
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -179,7 +331,7 @@ fun MangaModuleScreen(
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        text = "Language: ${MangaLanguages.displayName(selectedLang)}",
+                        text = "Default Language: ${MangaLanguages.displayName(selectedLang)}",
                         color = MgMuted,
                         fontSize = 11.sp,
                     )
@@ -210,16 +362,17 @@ fun MangaModuleScreen(
                 MangaSearchView(
                     query = searchQuery,
                     results = searchResults,
+                    total = searchTotal,
                     loading = searchLoading,
+                    loadingMore = searchLoadingMore,
                     error = searchError,
                     history = searchHistory,
                     category = filterCategory,
                     status = filterStatus,
-                    sort = filterSort,
-                    tags = tags,
                     onQueryChange = vm::onSearchQueryChange,
                     onFilterChange = vm::updateFilters,
                     onClearHistory = vm::clearSearchHistory,
+                    onLoadMore = vm::loadMoreSearchResults,
                     onRetry = vm::triggerSearch,
                     onOpenSeries = vm::openSeries,
                 )
@@ -244,7 +397,14 @@ fun MangaModuleScreen(
                     MangaSidebarDest.CAT_MANHWA,
                     MangaSidebarDest.CAT_MANHUA,
                     MangaSidebarDest.CAT_WEBTOON,
-                    MangaSidebarDest.CAT_COMICS -> MangaGridScreen(selectedDest.label, searchResults, vm::openSeries, loading = searchLoading)
+                    MangaSidebarDest.CAT_COMICS -> MangaGridScreen(
+                        selectedDest.label,
+                        searchResults,
+                        vm::openSeries,
+                        loading = searchLoading,
+                        hasMore = searchResults.size < searchTotal,
+                        onLoadMore = vm::loadMoreSearchResults
+                    )
                     MangaSidebarDest.BOOKMARKS -> MangaLibraryView(
                         title = "Bookmarks",
                         entries = library.filter { it.bookmarked },
@@ -280,12 +440,9 @@ fun MangaModuleScreen(
                         entries = library.filter { it.lastReadMs > 0L }.sortedByDescending { it.lastReadMs },
                         onOpenEntry = { e -> vm.openSeriesById(e.mangaId, e.lastChapterId.takeIf { it.isNotBlank() }) }
                     )
-                    MangaSidebarDest.DOWNLOADS -> MangaDownloadsView(
-                        downloads = downloads,
-                        totalBytes = vm.downloadManager.totalStorageBytes(),
-                        onPause = vm.downloadManager::pauseDownload,
-                        onDelete = vm.downloadManager::deleteChapter,
-                        onOpenChapter = { dl -> vm.openSeriesById(dl.mangaId, dl.chapterId) },
+                    MangaSidebarDest.DOWNLOADS -> MangaDownloadManagerScreen(
+                        vm = vm,
+                        onUpgradeToPremium = onUpgradeToPremium,
                     )
                     MangaSidebarDest.NEW_CHAPTERS,
                     MangaSidebarDest.UPDATE_HISTORY -> MangaUpdatesView(
@@ -503,6 +660,8 @@ private fun MangaGridScreen(
     items: List<MangaSeries>,
     onOpenSeries: (MangaSeries) -> Unit,
     loading: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: (() -> Unit)? = null,
 ) {
     if (loading && items.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -510,7 +669,15 @@ private fun MangaGridScreen(
         }
         return
     }
+    val gridState = rememberLazyGridState()
+    LaunchedEffect(gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index, items.size, hasMore) {
+        val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        if (hasMore && onLoadMore != null && items.isNotEmpty() && lastVisible >= items.size - 6) {
+            onLoadMore()
+        }
+    }
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Adaptive(minSize = 116.dp),
         contentPadding = PaddingValues(14.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -527,16 +694,17 @@ private fun MangaGridScreen(
 private fun MangaSearchView(
     query: String,
     results: List<MangaSeries>,
+    total: Int,
     loading: Boolean,
+    loadingMore: Boolean,
     error: String?,
     history: List<String>,
     category: String,
     status: String,
-    sort: String,
-    tags: List<MangaTag>,
     onQueryChange: (String) -> Unit,
     onFilterChange: (category: String?, status: String?, tagId: String?, sort: String?) -> Unit,
     onClearHistory: () -> Unit,
+    onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onOpenSeries: (MangaSeries) -> Unit,
 ) {
@@ -614,7 +782,14 @@ private fun MangaSearchView(
                 Text("No results found for \"$query\".", color = MgMuted, fontSize = 13.sp)
             }
         } else {
-            MangaGridScreen("Search Results", results, onOpenSeries)
+            MangaGridScreen(
+                title = "Search Results",
+                items = results,
+                onOpenSeries = onOpenSeries,
+                loading = loadingMore,
+                hasMore = results.size < total,
+                onLoadMore = onLoadMore
+            )
         }
     }
 }
@@ -624,13 +799,17 @@ private fun MangaSeriesDetailScreen(
     series: MangaSeries,
     related: List<MangaSeries>,
     chapters: List<MangaChapter>,
-    selectedLang: String,
+    chaptersTotal: Int,
+    chaptersHasMore: Boolean,
+    chaptersLoadingMore: Boolean,
+    chaptersError: String?,
     chaptersAsc: Boolean,
     loading: Boolean,
     libraryEntry: MangaLibraryEntry?,
     downloads: List<MangaChapterDownload>,
-    onSelectLang: (String) -> Unit,
     onToggleOrder: () -> Unit,
+    onLoadMoreChapters: () -> Unit,
+    onRetryChapters: () -> Unit,
     onStartOrContinue: () -> Unit,
     onToggleBookmark: () -> Unit,
     onSetStatus: (MangaReadingStatus) -> Unit,
@@ -686,7 +865,12 @@ private fun MangaSeriesDetailScreen(
                     if (series.year != null) {
                         Text("Year: ${series.year}", color = MgMuted, fontSize = 11.sp)
                     }
-                    Text("${chapters.size} Chapters loaded", color = MgMuted, fontSize = 11.sp)
+                    Text(
+                        if (chaptersTotal > chapters.size) "${chapters.size} of $chaptersTotal Chapters loaded (English)"
+                        else "${chapters.size} Chapters (English)",
+                        color = MgMuted,
+                        fontSize = 11.sp
+                    )
                 }
             }
         }
@@ -757,23 +941,7 @@ private fun MangaSeriesDetailScreen(
             }
         }
 
-        if (series.availableLanguages.isNotEmpty()) {
-            item {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(listOf("all") + series.availableLanguages.distinct()) { code ->
-                        FilterChip(
-                            selected = selectedLang == code,
-                            onClick = { onSelectLang(code) },
-                            label = { Text(MangaLanguages.displayName(code), fontSize = 11.sp) }
-                        )
-                    }
-                }
-            }
-        }
-
+        // Clean Chapter List Header (NO language selector here; language is in Reader -> Three-dot menu)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -793,11 +961,22 @@ private fun MangaSeriesDetailScreen(
                     CircularProgressIndicator(color = MgAccent)
                 }
             }
+        } else if (chaptersError != null && chapters.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(chaptersError, color = Color(0xFFFF5C77), fontSize = 12.5.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(onClick = onRetryChapters) { Text("Retry Chapters") }
+                }
+            }
         }
 
         items(chapters, key = { it.id }) { ch ->
             val isRead = libraryEntry?.readChapterIds?.contains(ch.id) == true
-            val dl = downloads.firstOrNull { it.chapterId == ch.id }
+            val dl = downloads.firstOrNull { it.chapterId == ch.id && it.lang == "en" }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -815,8 +994,8 @@ private fun MangaSeriesDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = listOf(MangaLanguages.displayName(ch.translatedLanguage), "${ch.pagesCount} pages", ch.scanlationGroup).filter { it.isNotBlank() }.joinToString(" • "),
-                        color = MgMuted,
+                        text = listOf("${ch.pagesCount} pages", ch.scanlationGroup, if (dl?.completed == true) "Downloaded" else "").filter { it.isNotBlank() }.joinToString(" • "),
+                        color = if (dl?.completed == true) Color(0xFF10B981) else MgMuted,
                         fontSize = 11.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -831,6 +1010,23 @@ private fun MangaSeriesDetailScreen(
                 }
             }
             HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+        }
+
+        if (chaptersHasMore) {
+            item(key = "load_more_chapters") {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (chaptersLoadingMore) {
+                        CircularProgressIndicator(color = MgAccent, modifier = Modifier.size(24.dp))
+                    } else {
+                        OutlinedButton(onClick = onLoadMoreChapters) {
+                            Text("Load More Chapters (${chapters.size}/$chaptersTotal)", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
         }
 
         if (related.isNotEmpty()) {
@@ -886,59 +1082,6 @@ private fun MangaLibraryView(
                     if (e.unreadCount > 0) {
                         Badge(containerColor = Color(0xFFE21B24)) {
                             Text("${e.unreadCount} new", color = Color.White, fontSize = 10.sp)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MangaDownloadsView(
-    downloads: List<MangaChapterDownload>,
-    totalBytes: Long,
-    onPause: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onOpenChapter: (MangaChapterDownload) -> Unit,
-) {
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-        Text(
-            text = "Storage Used: ${String.format(java.util.Locale.US, "%.2f", totalBytes / (1024f * 1024f))} MB",
-            color = MgMuted,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(bottom = 10.dp)
-        )
-        if (downloads.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No offline chapters downloaded.", color = MgMuted, fontSize = 13.sp)
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(downloads, key = { it.chapterId }) { dl ->
-                    Surface(
-                        color = MgCard,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().clickable { if (dl.completed) onOpenChapter(dl) }
-                    ) {
-                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${dl.mangaTitle} - Ch. ${dl.chapterNum}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    if (dl.completed) "Downloaded (${dl.totalPages} pages)" else "Progress: ${dl.downloadedPages}/${dl.totalPages}",
-                                    color = if (dl.completed) Color(0xFF10B981) else MgAccent,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            if (!dl.completed && !dl.paused) {
-                                IconButton(onClick = { onPause(dl.chapterId) }) {
-                                    Icon(Icons.Default.Pause, contentDescription = "Pause", tint = Color.White)
-                                }
-                            }
-                            IconButton(onClick = { onDelete(dl.chapterId) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color(0xFFFF5C77))
-                            }
                         }
                     }
                 }

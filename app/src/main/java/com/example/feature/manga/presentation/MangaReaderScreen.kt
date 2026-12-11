@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,12 +33,14 @@ import coil.compose.SubcomposeAsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import com.example.feature.manga.data.*
-import kotlinx.coroutines.launch
 
 @Composable
 fun MangaReaderScreen(
     series: MangaSeries,
     chapter: MangaChapter,
+    activeLang: String,
+    availableLanguages: List<ChapterLanguageOption>,
+    downloadedKeys: Set<String>,
     allChapters: List<MangaChapter>,
     pages: List<String>,
     initialPage: Int,
@@ -50,6 +51,7 @@ fun MangaReaderScreen(
     onModeChange: (MangaReadingMode) -> Unit,
     onPrefsChange: (MangaReaderPrefs) -> Unit,
     onSelectChapter: (MangaChapter) -> Unit,
+    onSelectLanguage: (ChapterLanguageOption) -> Unit,
     onProgressChanged: (pageIndex: Int, percent: Float) -> Unit,
     onRetry: () -> Unit,
     onBack: () -> Unit,
@@ -57,14 +59,15 @@ fun MangaReaderScreen(
     BackHandler { onBack() }
 
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var showControls by remember { mutableStateOf(true) }
-    var showModeMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showLanguageDialog by remember { mutableStateOf(false) }
+    var showModeDialog by remember { mutableStateOf(false) }
     var showChapterDialog by remember { mutableStateOf(false) }
-    var currentPage by remember(chapter.id) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
+    var currentPage by remember(chapter.id, activeLang) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
     var zoomScale by remember { mutableFloatStateOf(1f) }
 
-    // Preload next 3 pages without loading the entire chapter into memory
+    // Preload next 3 pages without loading entire chapter into memory
     LaunchedEffect(currentPage, pages) {
         val loader = ctx.imageLoader
         for (offset in 1..3) {
@@ -77,7 +80,7 @@ fun MangaReaderScreen(
         }
     }
 
-    val currentChapterIdx = allChapters.indexOfFirst { it.id == chapter.id }
+    val currentChapterIdx = allChapters.indexOfFirst { it.id == chapter.id || it.chapter == chapter.chapter }
     val prevChapter = if (currentChapterIdx in 0 until allChapters.lastIndex) allChapters[currentChapterIdx + 1] else null
     val nextChapter = if (currentChapterIdx > 0) allChapters[currentChapterIdx - 1] else null
 
@@ -86,7 +89,10 @@ fun MangaReaderScreen(
             .fillMaxSize()
             .background(Color(prefs.background.colorHex))
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { showControls = !showControls })
+                detectTapGestures(
+                    onTap = { showControls = !showControls },
+                    onDoubleTap = { zoomScale = if (zoomScale > 1.1f) 1f else 1.75f }
+                )
             }
     ) {
         when {
@@ -95,7 +101,11 @@ fun MangaReaderScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = Color(0xFFA855F7))
                         Spacer(modifier = Modifier.height(10.dp))
-                        Text("Loading Chapter ${chapter.chapter}...", color = Color.White, fontSize = 13.sp)
+                        Text(
+                            "Preparing Chapter ${chapter.chapter} (${MangaLanguages.displayName(activeLang)})...",
+                            color = Color.White,
+                            fontSize = 13.sp
+                        )
                     }
                 }
             }
@@ -112,26 +122,24 @@ fun MangaReaderScreen(
             }
             pages.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No pages returned for this chapter.", color = Color.LightGray, fontSize = 13.sp)
+                    Text("No verified local pages available.", color = Color.LightGray, fontSize = 13.sp)
                 }
             }
             mode == MangaReadingMode.VERTICAL || mode == MangaReadingMode.CONTINUOUS_VERTICAL -> {
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0)))
+                val listState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = initialPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                )
                 LaunchedEffect(listState.firstVisibleItemIndex) {
                     currentPage = listState.firstVisibleItemIndex
                 }
+                // No detectTransformGestures on LazyColumn so vertical scroll never stalls or jumps
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTransformGestures { _, _, zoom, _ ->
-                                zoomScale = (zoomScale * zoom).coerceIn(1f, 3f)
-                            }
-                        }
                         .graphicsLayer(scaleX = zoomScale, scaleY = zoomScale)
                 ) {
-                    itemsIndexed(pages, key = { idx, u -> "${chapter.id}_${idx}_$u" }) { idx, url ->
+                    itemsIndexed(pages, key = { idx, u -> "${chapter.id}_${activeLang}_${idx}_$u" }) { idx, url ->
                         ReaderPageImage(url = url, pageNum = idx + 1, fillWidth = true)
                     }
                     if (nextChapter != null) {
@@ -175,11 +183,6 @@ fun MangaReaderScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTransformGestures { _, _, zoom, _ ->
-                                    zoomScale = (zoomScale * zoom).coerceIn(1f, 3f)
-                                }
-                            }
                             .graphicsLayer(scaleX = zoomScale, scaleY = zoomScale),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
@@ -222,35 +225,52 @@ fun MangaReaderScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(series.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Chapter ${chapter.chapter} • ${currentPage + 1}/${pages.size.coerceAtLeast(1)}", color = Color(0xFFD8B4FE), fontSize = 11.sp)
+                    Text(
+                        "Ch. ${chapter.chapter} • ${MangaLanguages.displayName(activeLang)} • ${currentPage + 1}/${pages.size.coerceAtLeast(1)}",
+                        color = Color(0xFFD8B4FE),
+                        fontSize = 11.sp
+                    )
+                }
+                IconButton(onClick = { zoomScale = if (zoomScale > 1.1f) 1f else 1.75f }) {
+                    Icon(
+                        imageVector = if (zoomScale > 1.1f) Icons.Default.ZoomOut else Icons.Default.ZoomIn,
+                        contentDescription = "Zoom",
+                        tint = Color.White
+                    )
                 }
                 IconButton(onClick = { showChapterDialog = true }) {
-                    Icon(Icons.Default.List, contentDescription = "Chapters", tint = Color.White)
+                    Icon(Icons.Default.Menu, contentDescription = "Chapters", tint = Color.White)
                 }
+                // Three-dot menu -> Language, Reading Mode, Background
                 Box {
-                    IconButton(onClick = { showModeMenu = true }) {
-                        Icon(Icons.Default.Tune, contentDescription = "Reader Mode", tint = Color.White)
+                    IconButton(onClick = { showOverflowMenu = true }) {
+                        Icon(Icons.Default.MoreVert, contentDescription = "Reader Menu", tint = Color.White)
                     }
-                    DropdownMenu(expanded = showModeMenu, onDismissRequest = { showModeMenu = false }) {
-                        MangaReadingMode.entries.forEach { m ->
-                            DropdownMenuItem(
-                                text = { Text(if (m == mode) "✓ ${m.label}" else m.label) },
-                                onClick = {
-                                    showModeMenu = false
-                                    onModeChange(m)
-                                }
-                            )
-                        }
-                        HorizontalDivider()
-                        MangaReaderBg.entries.forEach { bg ->
-                            DropdownMenuItem(
-                                text = { Text("Bg: ${bg.label}") },
-                                onClick = {
-                                    showModeMenu = false
-                                    onPrefsChange(prefs.copy(background = bg))
-                                }
-                            )
-                        }
+                    DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Translate, contentDescription = null) },
+                            text = { Text("Language (${MangaLanguages.displayName(activeLang)})") },
+                            onClick = {
+                                showOverflowMenu = false
+                                showLanguageDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                            text = { Text("Reading Mode (${mode.label})") },
+                            onClick = {
+                                showOverflowMenu = false
+                                showModeDialog = true
+                            }
+                        )
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Default.SkipNext, contentDescription = null) },
+                            text = { Text(if (prefs.autoNextChapter) "Auto Next Chapter: ON" else "Auto Next Chapter: OFF") },
+                            onClick = {
+                                showOverflowMenu = false
+                                onPrefsChange(prefs.copy(autoNextChapter = !prefs.autoNextChapter))
+                            }
+                        )
                     }
                 }
             }
@@ -289,6 +309,107 @@ fun MangaReaderScreen(
                     Text("${((currentPage + 1) * 100 / pages.size.coerceAtLeast(1))}%", color = Color.LightGray, fontSize = 11.sp)
                 }
             }
+        }
+
+        // Language Dialog (ONLY accessible via Reader -> Three-dot menu -> Language)
+        if (showLanguageDialog) {
+            AlertDialog(
+                onDismissRequest = { showLanguageDialog = false },
+                title = { Text("Chapter ${chapter.chapter} Language") },
+                text = {
+                    if (availableLanguages.isEmpty()) {
+                        Text("Only ${MangaLanguages.displayName(activeLang)} is available for this chapter.")
+                    } else {
+                        LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                            itemsIndexed(availableLanguages) { _, opt ->
+                                val isCurrent = opt.lang.equals(activeLang, ignoreCase = true)
+                                val isDownloaded = downloadedKeys.contains("${series.providerId}_${opt.chapterId}_${opt.lang}")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showLanguageDialog = false
+                                            if (!isCurrent) onSelectLanguage(opt)
+                                        }
+                                        .padding(vertical = 10.dp, horizontal = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = MangaLanguages.displayName(opt.lang) + if (opt.lang == "en") " (Default)" else "",
+                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isCurrent) Color(0xFFA855F7) else Color.Unspecified
+                                        )
+                                        Text(
+                                            text = if (isDownloaded) "Downloaded (${opt.pagesCount} pages)" else "${opt.pagesCount} pages • Download required",
+                                            fontSize = 11.sp,
+                                            color = if (isDownloaded) Color(0xFF10B981) else Color.Gray
+                                        )
+                                    }
+                                    if (isCurrent) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = Color(0xFFA855F7))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showLanguageDialog = false }) { Text("Close") }
+                }
+            )
+        }
+
+        // Reading Mode & Background Dialog
+        if (showModeDialog) {
+            AlertDialog(
+                onDismissRequest = { showModeDialog = false },
+                title = { Text("Reader Mode & Background") },
+                text = {
+                    Column {
+                        MangaReadingMode.entries.forEach { m ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showModeDialog = false
+                                        onModeChange(m)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = m == mode, onClick = {
+                                    showModeDialog = false
+                                    onModeChange(m)
+                                })
+                                Text(m.label, fontSize = 13.sp)
+                            }
+                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
+                        MangaReaderBg.entries.forEach { bg ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showModeDialog = false
+                                        onPrefsChange(prefs.copy(background = bg))
+                                    }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RadioButton(selected = bg == prefs.background, onClick = {
+                                    showModeDialog = false
+                                    onPrefsChange(prefs.copy(background = bg))
+                                })
+                                Text("Background: ${bg.label}", fontSize = 13.sp)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showModeDialog = false }) { Text("Close") }
+                }
+            )
         }
 
         if (showChapterDialog) {
@@ -335,11 +456,11 @@ private fun ReaderPageImage(
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(LocalContext.current)
             .data(url)
-            .crossfade(true)
+            .crossfade(false)
             .build(),
         contentDescription = "Page $pageNum",
         contentScale = if (fillWidth) ContentScale.FillWidth else ContentScale.Fit,
-        modifier = if (fillWidth) modifier.fillMaxWidth() else modifier,
+        modifier = if (fillWidth) modifier.fillMaxWidth().heightIn(min = 240.dp) else modifier,
         loading = {
             Box(
                 modifier = Modifier.fillMaxWidth().height(340.dp),
