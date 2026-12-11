@@ -1182,10 +1182,6 @@ private fun MangaReaderPrefsView(
                 Text("Auto Next Chapter", color = Color.White, fontSize = 13.sp)
                 Switch(checked = prefs.autoNextChapter, onCheckedChange = { onSave(prefs.copy(autoNextChapter = it)) })
             }
-            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Wi-Fi Only Chapter Downloads", color = Color.White, fontSize = 13.sp)
-                Switch(checked = prefs.wifiOnlyDownload, onCheckedChange = { onSave(prefs.copy(wifiOnlyDownload = it)) })
-            }
         }
     }
 }

@@ -1,6 +1,10 @@
 package com.example.feature.manga.presentation
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.firebase.AuthManager
@@ -157,11 +161,51 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     private var chapterDownloadJob: Job? = null
     private var searchSeq = 0L
 
+    private val connectivityManager =
+        application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            downloadManager.onNetworkTransition()
+            resumePendingNetworkDownloads()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            if (networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                downloadManager.onNetworkTransition()
+                resumePendingNetworkDownloads()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            downloadManager.onNetworkTransition()
+        }
+    }
+
     init {
         loadHome()
         viewModelScope.launch { _tags.value = repository.fetchTags() }
         viewModelScope.launch { repository.syncLibraryFromServer(accountKey())?.let { _library.value = it } }
         viewModelScope.launch { _updates.value = repository.fetchUpdates() }
+        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
+        if (downloadManager.hasInternetConnectivity()) {
+            resumePendingNetworkDownloads()
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+    }
+
+    private fun resumePendingNetworkDownloads() {
+        val pending = downloadManager.pendingAutoResumeDownloads()
+        if (pending.isEmpty()) return
+        pending.forEach { dl ->
+            val s = MangaSeries(id = dl.mangaId, providerId = dl.providerId, title = dl.mangaTitle)
+            val c = MangaChapter(id = dl.chapterId, providerId = dl.providerId, chapter = dl.chapterNum, translatedLanguage = dl.lang)
+            downloadChapter(s, c, dl.lang)
+        }
     }
 
     fun selectDestination(dest: MangaSidebarDest) {
@@ -516,7 +560,6 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
                 chapterNum = chapter.chapter,
                 lang = targetLang,
                 pageUrls = urls,
-                wifiOnly = _readerPrefs.value.wifiOnlyDownload,
             )
             dlRes.onSuccess { done ->
                 _downloadGate.value = null
@@ -593,7 +636,6 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
                 chapterNum = option.chapter,
                 lang = option.lang,
                 pageUrls = urls,
-                wifiOnly = _readerPrefs.value.wifiOnlyDownload,
             ).onSuccess { done ->
                 _selectedLang.value = option.lang
                 repository.saveSelectedLanguage(option.lang)
@@ -665,7 +707,6 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
                     chapterNum = chapter.chapter,
                     lang = lang,
                     pageUrls = urls,
-                    wifiOnly = _readerPrefs.value.wifiOnlyDownload,
                 ).onSuccess { done ->
                     repository.syncDownloadMetadataRemote(done)
                 }

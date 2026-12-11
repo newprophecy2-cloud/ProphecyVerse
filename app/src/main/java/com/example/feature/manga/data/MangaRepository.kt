@@ -44,7 +44,6 @@ class MangaRepository(private val appContext: Context) {
             background = bg,
             autoNextChapter = prefs.getBoolean("reader_auto_next", true),
             brightness = prefs.getFloat("reader_brightness", 1.0f),
-            wifiOnlyDownload = prefs.getBoolean("wifi_only_dl", true),
         )
     }
 
@@ -55,7 +54,6 @@ class MangaRepository(private val appContext: Context) {
             .putString("reader_bg", p.background.name)
             .putBoolean("reader_auto_next", p.autoNextChapter)
             .putFloat("reader_brightness", p.brightness)
-            .putBoolean("wifi_only_dl", p.wifiOnlyDownload)
             .apply()
     }
 

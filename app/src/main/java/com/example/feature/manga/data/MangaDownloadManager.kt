@@ -4,16 +4,20 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.StatFs
+import com.example.data.remote.NetworkModule
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -21,9 +25,14 @@ class MangaDownloadManager(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("pv_manga_downloads_v2", Context.MODE_PRIVATE)
     private val rootDir = File(context.filesDir, "manga_downloads").apply { mkdirs() }
+    private val connectionPool = ConnectionPool(4, 2, TimeUnit.MINUTES)
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectionPool(connectionPool)
+        .dns(NetworkModule.ipv4FirstDns)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val _downloads = MutableStateFlow<List<MangaChapterDownload>>(loadManifest())
@@ -33,12 +42,27 @@ class MangaDownloadManager(private val context: Context) {
     private val cancelledKeys = ConcurrentHashMap.newKeySet<String>()
     private val activeKeys = ConcurrentHashMap.newKeySet<String>()
 
-    fun isWifiConnected(): Boolean {
+    /**
+     * Checks actual internet connectivity across any transport (Wi-Fi, Cellular 3G/4G/5G,
+     * Hotspot, Ethernet, VPN). Never restricts by metered status or Wi-Fi-only.
+     */
+    fun hasInternetConnectivity(): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
+
+    /**
+     * Evicts stale sockets when switching between Wi-Fi and Mobile Data so active/resumed
+     * requests immediately bind to the new network interface.
+     */
+    fun onNetworkTransition() {
+        runCatching { connectionPool.evictAll() }
+    }
+
+    fun pendingAutoResumeDownloads(): List<MangaChapterDownload> =
+        _downloads.value.filter { it.status == MangaDownloadStatus.PAUSED && it.autoResumeOnReconnect && !activeKeys.contains(it.key) }
 
     fun availableDeviceBytes(): Long = runCatching {
         val st = StatFs(rootDir.absolutePath)
@@ -66,7 +90,7 @@ class MangaDownloadManager(private val context: Context) {
 
     fun pauseDownload(key: String) {
         pausedKeys.add(key)
-        updateEntry(key) { it.copy(status = MangaDownloadStatus.PAUSED) }
+        updateEntry(key) { it.copy(status = MangaDownloadStatus.PAUSED, autoResumeOnReconnect = false) }
     }
 
     fun cancelDownload(key: String) {
@@ -95,7 +119,6 @@ class MangaDownloadManager(private val context: Context) {
         chapterNum: String,
         lang: String,
         pageUrls: List<String>,
-        wifiOnly: Boolean,
     ): Result<MangaChapterDownload> = withContext(Dispatchers.IO) {
         val key = "${providerId}_${chapterId}_${lang}"
 
@@ -111,9 +134,6 @@ class MangaDownloadManager(private val context: Context) {
         }
 
         try {
-            if (wifiOnly && !isWifiConnected()) {
-                return@withContext Result.failure(IllegalStateException("Wi-Fi only downloads enabled. Connect to Wi-Fi or adjust Reader Settings."))
-            }
             if (pageUrls.isEmpty()) {
                 return@withContext Result.failure(IllegalStateException("No pages available for this chapter."))
             }
@@ -140,7 +160,20 @@ class MangaDownloadManager(private val context: Context) {
                 bytesSize = 0L,
                 status = MangaDownloadStatus.DOWNLOADING,
                 integrityStatus = MangaIntegrityStatus.PENDING,
+                autoResumeOnReconnect = false,
             )
+
+            if (!hasInternetConnectivity()) {
+                upsertEntry(
+                    initial.copy(
+                        status = MangaDownloadStatus.PAUSED,
+                        autoResumeOnReconnect = true,
+                        errorMessage = "Waiting for internet connection...",
+                    )
+                )
+                return@withContext Result.failure(IllegalStateException("No internet connection. Download will resume automatically when online."))
+            }
+
             upsertEntry(initial)
 
             for ((idx, url) in pageUrls.withIndex()) {
@@ -148,39 +181,40 @@ class MangaDownloadManager(private val context: Context) {
                     return@withContext Result.failure(IllegalStateException("Download cancelled"))
                 }
                 if (pausedKeys.contains(key)) {
-                    upsertEntry(initial.copy(downloadedPages = idx, bytesSize = totalBytes, status = MangaDownloadStatus.PAUSED, localPaths = localPaths.toList()))
+                    upsertEntry(initial.copy(downloadedPages = idx, bytesSize = totalBytes, status = MangaDownloadStatus.PAUSED, autoResumeOnReconnect = false, localPaths = localPaths.toList()))
                     return@withContext Result.failure(IllegalStateException("Download paused"))
                 }
 
                 val outFile = File(dir, "page_${idx.toString().padStart(4, '0')}.jpg")
                 val tmpFile = File(dir, "page_${idx.toString().padStart(4, '0')}.tmp")
 
+                // Preserve already-downloaded valid pages and skip re-downloading them
                 if (!outFile.exists() || outFile.length() == 0L) {
-                    val dlErr = runCatching {
-                        val req = Request.Builder()
-                            .url(url)
-                            .header("User-Agent", "ProphecyVerse/1.0")
-                            .build()
-                        client.newCall(req).execute().use { resp ->
-                            if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                            val bytes = resp.body?.bytes() ?: error("Empty image body")
-                            if (bytes.isEmpty()) error("Zero-byte image")
-                            tmpFile.writeBytes(bytes)
-                            if (!tmpFile.renameTo(outFile)) {
-                                tmpFile.copyTo(outFile, overwrite = true)
-                                tmpFile.delete()
-                            }
-                        }
-                    }.exceptionOrNull()
-
+                    val dlErr = downloadPageWithRetry(url, outFile, tmpFile, key)
                     if (dlErr != null) {
                         tmpFile.delete()
+                        val offline = !hasInternetConnectivity() || dlErr is IOException && !hasInternetConnectivity()
+                        if (offline) {
+                            upsertEntry(
+                                initial.copy(
+                                    downloadedPages = idx,
+                                    bytesSize = totalBytes,
+                                    status = MangaDownloadStatus.PAUSED,
+                                    integrityStatus = MangaIntegrityStatus.PENDING,
+                                    autoResumeOnReconnect = true,
+                                    errorMessage = "Connection lost. Waiting to resume...",
+                                    localPaths = localPaths.toList(),
+                                )
+                            )
+                            return@withContext Result.failure(IllegalStateException("Connection lost on page ${idx + 1}. Download will resume automatically."))
+                        }
                         upsertEntry(
                             initial.copy(
                                 downloadedPages = idx,
                                 bytesSize = totalBytes,
                                 status = MangaDownloadStatus.FAILED,
                                 integrityStatus = MangaIntegrityStatus.PENDING,
+                                autoResumeOnReconnect = false,
                                 errorMessage = "Page ${idx + 1} failed: ${dlErr.message}",
                                 localPaths = localPaths.toList(),
                             )
@@ -196,6 +230,7 @@ class MangaDownloadManager(private val context: Context) {
                         downloadedPages = idx + 1,
                         bytesSize = totalBytes,
                         status = MangaDownloadStatus.DOWNLOADING,
+                        autoResumeOnReconnect = false,
                         localPaths = localPaths.toList(),
                     )
                 )
@@ -224,6 +259,7 @@ class MangaDownloadManager(private val context: Context) {
                 integrityStatus = MangaIntegrityStatus.VERIFIED,
                 errorMessage = null,
                 localPaths = localPaths,
+                autoResumeOnReconnect = false,
                 updatedAtMs = System.currentTimeMillis(),
             )
             upsertEntry(done)
@@ -232,6 +268,53 @@ class MangaDownloadManager(private val context: Context) {
             activeKeys.remove(key)
         }
     }
+
+    private suspend fun downloadPageWithRetry(
+        url: String,
+        outFile: File,
+        tmpFile: File,
+        key: String,
+    ): Throwable? {
+        val backoffMs = longArrayOf(600L, 1400L)
+        var lastError: Throwable? = null
+        for (attempt in 0..2) {
+            if (cancelledKeys.contains(key) || pausedKeys.contains(key)) {
+                return IllegalStateException("Download interrupted")
+            }
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "ProphecyVerse/1.0")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val code = resp.code
+                        if (code == 408 || code == 429 || code in 500..504) {
+                            throw RetryableHttpException(code)
+                        }
+                        error("HTTP $code")
+                    }
+                    val bytes = resp.body?.bytes() ?: error("Empty image body")
+                    if (bytes.isEmpty()) error("Zero-byte image")
+                    tmpFile.writeBytes(bytes)
+                    if (!tmpFile.renameTo(outFile)) {
+                        tmpFile.copyTo(outFile, overwrite = true)
+                        tmpFile.delete()
+                    }
+                }
+            }
+            if (result.isSuccess) return null
+            lastError = result.exceptionOrNull()
+            val retryable = lastError is IOException || lastError is RetryableHttpException
+            if (!retryable || attempt == 2) break
+            // Evict stale sockets before retry in case user switched Wi-Fi <-> Mobile Data
+            onNetworkTransition()
+            delay(backoffMs[attempt])
+        }
+        return lastError
+    }
+
+    private class RetryableHttpException(val code: Int) : IOException("HTTP $code")
 
     private fun upsertEntry(entry: MangaChapterDownload) {
         val next = _downloads.value.toMutableList()
@@ -263,6 +346,7 @@ class MangaDownloadManager(private val context: Context) {
                 put("status", d.status.name)
                 put("integrityStatus", d.integrityStatus.name)
                 put("errorMessage", d.errorMessage ?: "")
+                put("autoResumeOnReconnect", d.autoResumeOnReconnect)
                 put("updatedAtMs", d.updatedAtMs)
                 put("localPaths", JSONArray(d.localPaths))
             })
@@ -279,8 +363,10 @@ class MangaDownloadManager(private val context: Context) {
                 val pArr = o.optJSONArray("localPaths") ?: JSONArray()
                 val st = runCatching { MangaDownloadStatus.valueOf(o.optString("status", "FAILED")) }.getOrDefault(MangaDownloadStatus.FAILED)
                 val integ = runCatching { MangaIntegrityStatus.valueOf(o.optString("integrityStatus", "PENDING")) }.getOrDefault(MangaIntegrityStatus.PENDING)
-                // If app crashed while downloading, mark as PAUSED so user can resume cleanly
-                val safeStatus = if (st == MangaDownloadStatus.DOWNLOADING || st == MangaDownloadStatus.QUEUED) MangaDownloadStatus.PAUSED else st
+                // If app crashed while downloading, mark as PAUSED so it can auto-resume cleanly
+                val interrupted = st == MangaDownloadStatus.DOWNLOADING || st == MangaDownloadStatus.QUEUED
+                val safeStatus = if (interrupted) MangaDownloadStatus.PAUSED else st
+                val autoResume = o.optBoolean("autoResumeOnReconnect", false) || interrupted
                 MangaChapterDownload(
                     providerId = o.optString("providerId", "mangadex"),
                     mangaId = o.optString("mangaId", ""),
@@ -294,6 +380,7 @@ class MangaDownloadManager(private val context: Context) {
                     status = safeStatus,
                     integrityStatus = integ,
                     errorMessage = o.optString("errorMessage").takeIf { it.isNotBlank() },
+                    autoResumeOnReconnect = autoResume,
                     updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis()),
                     localPaths = List(pArr.length()) { pIdx -> pArr.optString(pIdx) },
                 )

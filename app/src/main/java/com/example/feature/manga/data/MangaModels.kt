@@ -199,7 +199,6 @@ data class MangaReaderPrefs(
     val background: MangaReaderBg = MangaReaderBg.BLACK,
     val autoNextChapter: Boolean = true,
     val brightness: Float = 1.0f,
-    val wifiOnlyDownload: Boolean = true,
 )
 
 data class MangaUpdateEvent(
@@ -227,6 +226,7 @@ data class MangaChapterDownload(
     val integrityStatus: MangaIntegrityStatus = MangaIntegrityStatus.PENDING,
     val errorMessage: String? = null,
     val localPaths: List<String> = emptyList(),
+    val autoResumeOnReconnect: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     val key: String get() = "${providerId}_${chapterId}_${lang}"
