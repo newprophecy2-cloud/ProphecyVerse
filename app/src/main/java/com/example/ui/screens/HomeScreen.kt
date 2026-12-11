@@ -122,6 +122,10 @@ fun HomeScreen(
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
+    val errorDebugCode by viewModel.errorDebugCode.collectAsStateWithLifecycle()
+    val allTabsFailed by viewModel.allTabsFailed.collectAsStateWithLifecycle()
+    val allTabsEmpty by viewModel.allTabsEmpty.collectAsStateWithLifecycle()
+    val failedTabErrors by viewModel.failedTabErrors.collectAsStateWithLifecycle()
 
     val heroItems: List<AnimeEntry> = remember(
         selectedCategory, trending, seasonal, movies, webSeries, kdramas
@@ -457,25 +461,117 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 90.dp)
                     ) {
-                        if (errorMessage != null) {
+                        if (allTabsFailed && !isRefreshing) {
+                            item {
+                                Surface(
+                                    color = SurfaceDark,
+                                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 28.dp)
+                                        .testTag("home_full_error_state")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "Unable to load MovieBox Home",
+                                            color = Color.White,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = errorMessage ?: "MovieBox server temporarily unavailable.",
+                                            color = TextSecondary,
+                                            fontSize = 13.sp
+                                        )
+                                        if (!errorDebugCode.isNullOrBlank()) {
+                                            Text(
+                                                text = "Code: $errorDebugCode",
+                                                color = TextSecondary.copy(alpha = 0.7f),
+                                                fontSize = 11.sp
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { viewModel.refreshHome(force = true) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MovieBoxBrandBlue),
+                                            modifier = Modifier.testTag("home_retry_button")
+                                        ) {
+                                            Text("Retry", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (allTabsEmpty && !isRefreshing) {
                             item {
                                 Surface(
                                     color = SurfaceDark,
                                     border = BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .padding(horizontal = 16.dp, vertical = 28.dp)
+                                        .testTag("home_empty_state")
                                 ) {
-                                    Text(
-                                        text = errorMessage!!,
-                                        color = TextSecondary,
-                                        fontSize = 11.5.sp,
-                                        modifier = Modifier.padding(10.dp)
-                                    )
+                                    Column(
+                                        modifier = Modifier.padding(20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "No content available.",
+                                            color = Color.White,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Button(
+                                            onClick = { viewModel.refreshHome(force = true) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = MovieBoxBrandBlue)
+                                        ) {
+                                            Text("Retry", color = Color.White)
+                                        }
+                                    }
                                 }
                             }
-                        }
+                        } else {
+                            if (failedTabErrors.isNotEmpty()) {
+                                item {
+                                    Surface(
+                                        color = SurfaceDark,
+                                        border = BorderStroke(0.8.dp, Color(0xFFF59E0B).copy(alpha = 0.5f)),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .testTag("home_partial_error_banner")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                failedTabErrors.forEach { tab ->
+                                                    Text(
+                                                        text = "${tab.label}: ${tab.error?.message ?: "Unavailable"} (${tab.error?.debugCode ?: "ERROR"})",
+                                                        color = TextSecondary,
+                                                        fontSize = 11.5.sp
+                                                    )
+                                                }
+                                            }
+                                            Button(
+                                                onClick = { viewModel.refreshHome(force = true) },
+                                                colors = ButtonDefaults.buttonColors(containerColor = MovieBoxBrandBlue)
+                                            ) {
+                                                Text("Retry", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
                         // Auto-Sliding Hero Carousel
                         if (heroItems.isNotEmpty()) {
@@ -664,6 +760,7 @@ fun HomeScreen(
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
                             }
+                        }
                         }
                     }
                 }

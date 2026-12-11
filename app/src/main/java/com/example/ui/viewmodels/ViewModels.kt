@@ -61,23 +61,23 @@ class AppViewModelFactory(private val application: Application) {
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AnimeRepository.getInstance(application)
 
-    val trending: StateFlow<List<AnimeEntry>> = repository.observeTrending()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _trending = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val trending: StateFlow<List<AnimeEntry>> = _trending.asStateFlow()
 
-    val seasonal: StateFlow<List<AnimeEntry>> = repository.observeSeasonal()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _seasonal = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val seasonal: StateFlow<List<AnimeEntry>> = _seasonal.asStateFlow()
 
-    val popular: StateFlow<List<AnimeEntry>> = repository.observePopular()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _popular = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val popular: StateFlow<List<AnimeEntry>> = _popular.asStateFlow()
 
-    val kdramas: StateFlow<List<AnimeEntry>> = repository.observeKDramas()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _kdramas = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val kdramas: StateFlow<List<AnimeEntry>> = _kdramas.asStateFlow()
 
-    val movies: StateFlow<List<AnimeEntry>> = repository.observeMovies()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _movies = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val movies: StateFlow<List<AnimeEntry>> = _movies.asStateFlow()
 
-    val webSeries: StateFlow<List<AnimeEntry>> = repository.observeWebSeries()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _webSeries = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val webSeries: StateFlow<List<AnimeEntry>> = _webSeries.asStateFlow()
 
     val continueWatching: StateFlow<List<PlaybackHistory>> = repository.observeContinueWatching()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -91,16 +91,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _errorDebugCode = MutableStateFlow<String?>(null)
+    val errorDebugCode: StateFlow<String?> = _errorDebugCode.asStateFlow()
+
+    private val _allTabsFailed = MutableStateFlow(false)
+    val allTabsFailed: StateFlow<Boolean> = _allTabsFailed.asStateFlow()
+
+    private val _allTabsEmpty = MutableStateFlow(false)
+    val allTabsEmpty: StateFlow<Boolean> = _allTabsEmpty.asStateFlow()
+
+    private val _failedTabErrors = MutableStateFlow<List<com.example.data.remote.moviebox.MovieBoxTabOutcome>>(emptyList())
+    val failedTabErrors: StateFlow<List<com.example.data.remote.moviebox.MovieBoxTabOutcome>> = _failedTabErrors.asStateFlow()
+
+    private var refreshJob: Job? = null
+    private var refreshSequence: Long = 0L
+
     private val connectivityManager = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             com.example.data.remote.NetworkModule.evictStaleConnections()
-            viewModelScope.launch {
-                val hadError = _errorMessage.value != null
-                val res = repository.refreshHomeDiscovery(force = hadError)
-                if (res.isSuccess) {
-                    _errorMessage.value = null
-                }
+            if (_allTabsFailed.value || _failedTabErrors.value.isNotEmpty()) {
+                refreshHome(force = false)
             }
         }
     }
@@ -109,7 +120,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         try {
             connectivityManager?.registerDefaultNetworkCallback(networkCallback)
         } catch (_: Exception) {}
-        refreshHome()
+        refreshHome(force = true)
     }
 
     fun selectCategory(cat: String) {
@@ -117,27 +128,88 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun checkAndRefreshOnResume() {
-        viewModelScope.launch {
-            // Silently check for fresh content when returning to Home screen
-            repository.refreshHomeDiscovery(force = false)
+        if (_allTabsFailed.value || _trending.value.isEmpty()) {
+            refreshHome(force = false)
         }
     }
 
-    fun refreshHome() {
-        viewModelScope.launch {
+    fun refreshHome(force: Boolean = true) {
+        if (!force && refreshJob?.isActive == true) {
+            return
+        }
+        val seq = ++refreshSequence
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             _isRefreshing.value = true
-            _errorMessage.value = null
-            val result = repository.refreshHomeDiscovery(force = true)
-            result.onFailure { err ->
-                val detail = err.message?.takeIf { it.isNotBlank() } ?: err::class.simpleName ?: "Unknown error"
-                _errorMessage.value = "Home feed error ($detail). Showing cached catalog."
+            if (force) {
+                _errorMessage.value = null
+                _errorDebugCode.value = null
             }
-            _isRefreshing.value = false
+            try {
+                val res = repository.refreshMovieBoxHomeTabs(force = force)
+                if (seq != refreshSequence) return@launch
+
+                val tabs = res.tabsResult
+                _failedTabErrors.value = tabs.failedTabs
+                _allTabsFailed.value = tabs.allFailed
+                _allTabsEmpty.value = tabs.allEmptySuccess
+
+                if (tabs.allFailed) {
+                    _trending.value = emptyList()
+                    _seasonal.value = emptyList()
+                    _popular.value = emptyList()
+                    _movies.value = emptyList()
+                    _webSeries.value = emptyList()
+                    _kdramas.value = emptyList()
+                    val firstErr = tabs.failedTabs.firstNotNullOfOrNull { it.error }
+                        ?: com.example.data.remote.moviebox.MovieBoxHomeError("MovieBox server temporarily unavailable.", "HTTP_503", 503)
+                    _errorMessage.value = firstErr.message
+                    _errorDebugCode.value = firstErr.debugCode
+                } else if (tabs.allEmptySuccess) {
+                    _trending.value = emptyList()
+                    _seasonal.value = emptyList()
+                    _popular.value = emptyList()
+                    _movies.value = emptyList()
+                    _webSeries.value = emptyList()
+                    _kdramas.value = emptyList()
+                    _errorMessage.value = null
+                    _errorDebugCode.value = null
+                } else {
+                    _trending.value = res.trending
+                    _seasonal.value = res.seasonal
+                    _popular.value = res.popular
+                    _movies.value = res.movies
+                    _webSeries.value = res.webSeries
+                    _kdramas.value = res.kdramas
+                    _errorMessage.value = null
+                    _errorDebugCode.value = null
+                }
+            } catch (c: kotlinx.coroutines.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (seq != refreshSequence) return@launch
+                val mapped = com.example.data.remote.moviebox.MovieBoxHomeErrorMapper.mapException(t, true)
+                _allTabsFailed.value = true
+                _allTabsEmpty.value = false
+                _trending.value = emptyList()
+                _seasonal.value = emptyList()
+                _popular.value = emptyList()
+                _movies.value = emptyList()
+                _webSeries.value = emptyList()
+                _kdramas.value = emptyList()
+                _errorMessage.value = mapped.message
+                _errorDebugCode.value = mapped.debugCode
+            } finally {
+                if (seq == refreshSequence) {
+                    _isRefreshing.value = false
+                }
+            }
         }
     }
 
     override fun onCleared() {
         super.onCleared()
+        refreshJob?.cancel()
         try {
             connectivityManager?.unregisterNetworkCallback(networkCallback)
         } catch (_: Exception) {}

@@ -18,6 +18,7 @@ import com.example.data.remote.V3SeasonDto
 import com.example.data.remote.V3SeasonsResponse
 import com.example.data.remote.V3SourceItemDto
 import com.example.data.remote.V3SourcesResponse
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -53,61 +54,82 @@ class MovieBoxProphecyApiService(
     private val resolvedStreamsCache = ConcurrentHashMap<String, CachedResolvedStream>()
     private val episodeSourceIdsIndex = ConcurrentHashMap<String, List<String>>()
 
-    override suspend fun getCatalogHome(): Response<V3CatalogHomeResponse> {
-        return try {
-            val allItems = coroutineScope {
-                val tabIds = listOf("0", "1", "2")
-                val calls = tabIds.map { tab ->
-                    async {
-                        runCatching { client.getHomepage(tabId = tab, page = 1) }
-                            .map { MovieBoxAdapter.parseHomepageItems(it) }
-                            .getOrDefault(emptyList())
-                    }
-                }
-                val merged = ArrayList<MovieBoxCatalogItem>()
-                val seen = HashSet<String>()
-                for (deferred in calls) {
-                    for (item in deferred.await()) {
-                        if (seen.add(item.subjectId)) {
-                            merged.add(item)
-                        }
-                    }
-                }
-                merged
-            }
-
-            if (allItems.isEmpty()) {
-                return errorResponse(503, "Catalog homepage returned no items")
-            }
-
-            val dtos = allItems.map(::toHomeCatalogDto)
-            val movies = dtos.filter { it.mediaType.equals("movie", ignoreCase = true) }.take(20)
-            val nonMovies = dtos.filterNot { it.mediaType.equals("movie", ignoreCase = true) }
-
-            val trending = dtos.take(20)
-            val seasonal = nonMovies.take(20).ifEmpty { dtos.drop(5).take(20) }
-            val popular = buildBalancedPopularList(dtos)
-
-            Response.success(
-                V3CatalogHomeResponse(
-                    status = "success",
-                    sessionId = MOVIEBOX_SESSION_TAG,
-                    cached = false,
-                    sections = V3HomeSectionsDto(
-                        trending = trending,
-                        seasonal = seasonal,
-                        popular = popular,
-                        movies = movies
+    suspend fun fetchHomeTabs(hasInternet: () -> Boolean = { true }): MovieBoxHomeTabsResult = coroutineScope {
+        val tabIds = listOf("0", "1", "2")
+        val calls = tabIds.map { tab ->
+            tab to async {
+                try {
+                    val payload = client.getHomepage(tabId = tab, page = 1)
+                    val items = MovieBoxAdapter.parseHomepageItems(payload)
+                    MovieBoxTabOutcome(
+                        tabId = tab,
+                        label = MovieBoxHomeErrorMapper.tabLabel(tab),
+                        items = items,
+                        isEmptySuccess = items.isEmpty(),
+                        error = null
                     )
-                )
-            )
-        } catch (e: MovieBoxScraperException.ApiStatus) {
-            safeLogW("getCatalogHome failed status=${e.statusCode}")
-            errorResponse(e.statusCode, e.message ?: "Catalog HTTP ${e.statusCode}")
-        } catch (e: Exception) {
-            safeLogW("getCatalogHome failed err=${e::class.simpleName}:${e.message}")
-            errorResponse(503, e.message ?: "Catalog unavailable")
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    val mapped = MovieBoxHomeErrorMapper.mapException(t, hasInternet())
+                    safeLogW("fetchHomeTabs tab=$tab failed code=${mapped.debugCode}")
+                    MovieBoxTabOutcome(
+                        tabId = tab,
+                        label = MovieBoxHomeErrorMapper.tabLabel(tab),
+                        items = emptyList(),
+                        isEmptySuccess = false,
+                        error = mapped
+                    )
+                }
+            }
         }
+        val outcomes = linkedMapOf<String, MovieBoxTabOutcome>()
+        for ((tab, deferred) in calls) {
+            outcomes[tab] = deferred.await()
+        }
+        MovieBoxHomeTabsResult(outcomes)
+    }
+
+    fun buildHomeSections(items: List<MovieBoxCatalogItem>): V3HomeSectionsDto {
+        if (items.isEmpty()) {
+            return V3HomeSectionsDto(
+                trending = emptyList(),
+                seasonal = emptyList(),
+                popular = emptyList(),
+                movies = emptyList()
+            )
+        }
+        val dtos = items.map(::toHomeCatalogDto)
+        val movies = dtos.filter { it.mediaType.equals("movie", ignoreCase = true) }.take(20)
+        val nonMovies = dtos.filterNot { it.mediaType.equals("movie", ignoreCase = true) }
+
+        val trending = dtos.take(20)
+        val seasonal = nonMovies.take(20).ifEmpty { dtos.drop(5).take(20) }
+        val popular = buildBalancedPopularList(dtos)
+        return V3HomeSectionsDto(
+            trending = trending,
+            seasonal = seasonal,
+            popular = popular,
+            movies = movies
+        )
+    }
+
+    override suspend fun getCatalogHome(): Response<V3CatalogHomeResponse> {
+        val tabsResult = fetchHomeTabs()
+        if (tabsResult.allFailed) {
+            val firstErr = tabsResult.failedTabs.firstNotNullOfOrNull { it.error }
+                ?: MovieBoxHomeError("MovieBox server temporarily unavailable.", "HTTP_503", 503)
+            return errorResponse(firstErr.statusCode ?: 503, "${firstErr.message} [${firstErr.debugCode}]")
+        }
+
+        return Response.success(
+            V3CatalogHomeResponse(
+                status = "success",
+                sessionId = MOVIEBOX_SESSION_TAG,
+                cached = false,
+                sections = buildHomeSections(tabsResult.mergedItems)
+            )
+        )
     }
 
     override suspend fun searchAnime(query: String): Response<V3SearchResponse> {
