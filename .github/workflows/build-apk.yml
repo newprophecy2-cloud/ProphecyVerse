@@ -5,6 +5,12 @@ on:
     branches:
       - feature/libvlc-player-repair
   workflow_dispatch:
+    inputs:
+      publish_r2:
+        description: 'Publish APK to production R2 bucket'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -114,6 +120,7 @@ jobs:
           retention-days: 14
 
       - name: Upload Release APK to Cloudflare R2
+        if: github.event_name == 'workflow_dispatch' && inputs.publish_r2 == true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "95312ac85dee066a389d6297e82a678b"

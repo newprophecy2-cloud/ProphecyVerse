@@ -102,7 +102,7 @@ fun MangaReaderScreen(
                         CircularProgressIndicator(color = Color(0xFFA855F7))
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            "Preparing Chapter ${chapter.chapter} (${MangaLanguages.displayName(activeLang)})...",
+                            "Preparing ${chapter.formattedTitle()} (${MangaLanguages.displayName(activeLang)})...",
                             color = Color.White,
                             fontSize = 13.sp
                         )
@@ -122,7 +122,7 @@ fun MangaReaderScreen(
             }
             pages.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No verified local pages available.", color = Color.LightGray, fontSize = 13.sp)
+                    Text("No readable pages available.", color = Color.LightGray, fontSize = 13.sp)
                 }
             }
             mode == MangaReadingMode.VERTICAL || mode == MangaReadingMode.CONTINUOUS_VERTICAL -> {
@@ -154,7 +154,7 @@ fun MangaReaderScreen(
                                     onClick = { onSelectChapter(nextChapter) },
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF6440A4))
                                 ) {
-                                    Text("Next: Chapter ${nextChapter.chapter}", color = Color.White)
+                                    Text("Next: ${nextChapter.formattedTitle()}", color = Color.White)
                                 }
                             }
                         }
@@ -226,9 +226,11 @@ fun MangaReaderScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(series.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "Ch. ${chapter.chapter} • ${MangaLanguages.displayName(activeLang)} • ${currentPage + 1}/${pages.size.coerceAtLeast(1)}",
+                        "${chapter.formattedTitle()} • ${MangaLanguages.displayName(activeLang)} • ${currentPage + 1}/${pages.size.coerceAtLeast(1)}",
                         color = Color(0xFFD8B4FE),
-                        fontSize = 11.sp
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = { zoomScale = if (zoomScale > 1.1f) 1f else 1.75f }) {
@@ -430,7 +432,7 @@ fun MangaReaderScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Ch. ${ch.chapter}${if (ch.title.isNotBlank()) " - ${ch.title}" else ""}",
+                                    text = ch.formattedTitle(),
                                     fontWeight = if (ch.id == chapter.id) FontWeight.Bold else FontWeight.Normal,
                                     color = if (ch.id == chapter.id) Color(0xFFA855F7) else Color.Unspecified
                                 )
@@ -453,9 +455,11 @@ private fun ReaderPageImage(
     fillWidth: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    var retryTick by remember(url) { mutableIntStateOf(0) }
     SubcomposeAsyncImage(
         model = ImageRequest.Builder(LocalContext.current)
             .data(url)
+            .setParameter("retry", retryTick, memoryCacheKey = null)
             .crossfade(false)
             .build(),
         contentDescription = "Page $pageNum",
@@ -470,11 +474,16 @@ private fun ReaderPageImage(
             }
         },
         error = {
-            Box(
+            Column(
                 modifier = Modifier.fillMaxWidth().height(220.dp).background(Color(0xFF1F1D2B)),
-                contentAlignment = Alignment.Center
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Text("Page $pageNum failed to load", color = Color(0xFFFF5C77), fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedButton(onClick = { retryTick++ }) {
+                    Text("Retry", fontSize = 11.5.sp, color = Color.White)
+                }
             }
         }
     )

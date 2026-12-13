@@ -171,6 +171,9 @@ fun MangaModuleScreen(
     val chaptersLoadingMore by vm.chaptersLoadingMore.collectAsState()
     val chaptersError by vm.chaptersError.collectAsState()
     val chaptersAsc by vm.chaptersAsc.collectAsState()
+    val seriesLanguages by vm.seriesLanguages.collectAsState()
+    val activeSeriesLang by vm.activeSeriesLang.collectAsState()
+    val chaptersExternalCount by vm.chaptersExternalCount.collectAsState()
     val detailLoading by vm.detailLoading.collectAsState()
 
     val downloadGate by vm.downloadGate.collectAsState()
@@ -273,23 +276,27 @@ fun MangaModuleScreen(
             chaptersLoadingMore = chaptersLoadingMore,
             chaptersError = chaptersError,
             chaptersAsc = chaptersAsc,
+            seriesLanguages = seriesLanguages,
+            activeSeriesLang = activeSeriesLang,
+            chaptersExternalCount = chaptersExternalCount,
             loading = detailLoading,
             libraryEntry = library.firstOrNull { it.mangaId == detailSeries!!.id },
             downloads = downloads,
             onToggleOrder = vm::toggleChapterOrder,
+            onSelectSeriesLanguage = vm::selectSeriesLanguage,
             onLoadMoreChapters = vm::loadMoreChapters,
             onRetryChapters = vm::retryLoadChapters,
             onStartOrContinue = {
                 val lib = library.firstOrNull { it.mangaId == detailSeries!!.id }
                 val target = detailChapters.firstOrNull { it.id == lib?.lastChapterId }
                     ?: detailChapters.lastOrNull()
-                if (target != null) vm.openChapterDownloadFirst(target)
+                if (target != null) vm.openChapterDownloadFirst(target, activeSeriesLang)
             },
             onToggleBookmark = { vm.toggleBookmark(detailSeries!!) },
             onSetStatus = { st -> vm.setLibraryStatus(detailSeries!!, st) },
             onToggleNotify = { vm.toggleSeriesNotifications(detailSeries!!) },
-            onOpenChapter = { ch -> vm.openChapterDownloadFirst(ch) },
-            onDownloadChapter = { ch -> vm.downloadChapter(detailSeries!!, ch, "en") },
+            onOpenChapter = { ch -> vm.openChapterDownloadFirst(ch, activeSeriesLang) },
+            onDownloadChapter = { ch -> vm.downloadChapter(detailSeries!!, ch, activeSeriesLang) },
             onOpenRelated = vm::openSeries,
             onBack = vm::closeSeries,
         )
@@ -804,10 +811,14 @@ private fun MangaSeriesDetailScreen(
     chaptersLoadingMore: Boolean,
     chaptersError: String?,
     chaptersAsc: Boolean,
+    seriesLanguages: List<SeriesLanguageOption>,
+    activeSeriesLang: String,
+    chaptersExternalCount: Int,
     loading: Boolean,
     libraryEntry: MangaLibraryEntry?,
     downloads: List<MangaChapterDownload>,
     onToggleOrder: () -> Unit,
+    onSelectSeriesLanguage: (String) -> Unit,
     onLoadMoreChapters: () -> Unit,
     onRetryChapters: () -> Unit,
     onStartOrContinue: () -> Unit,
@@ -865,12 +876,41 @@ private fun MangaSeriesDetailScreen(
                     if (series.year != null) {
                         Text("Year: ${series.year}", color = MgMuted, fontSize = 11.sp)
                     }
+                    val langDisplay = MangaLanguages.displayName(activeSeriesLang)
                     Text(
-                        if (chaptersTotal > chapters.size) "${chapters.size} of $chaptersTotal Chapters loaded (English)"
-                        else "${chapters.size} Chapters (English)",
+                        if (chaptersTotal > chapters.size) "${chapters.size} readable of $chaptersTotal entries ($langDisplay)"
+                        else "${chapters.size} readable chapters ($langDisplay)",
                         color = MgMuted,
                         fontSize = 11.sp
                     )
+                }
+            }
+        }
+
+        if (seriesLanguages.isNotEmpty()) {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(seriesLanguages, key = { "sl_${it.code}" }) { opt ->
+                        val selected = opt.code.equals(activeSeriesLang, ignoreCase = true)
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectSeriesLanguage(opt.code) },
+                            label = {
+                                Text(
+                                    opt.name,
+                                    fontSize = 11.5.sp,
+                                    color = if (selected) Color.White else MgMuted
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MgPurple,
+                                containerColor = MgCard
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -941,7 +981,6 @@ private fun MangaSeriesDetailScreen(
             }
         }
 
-        // Clean Chapter List Header (NO language selector here; language is in Reader -> Three-dot menu)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -972,11 +1011,28 @@ private fun MangaSeriesDetailScreen(
                     Button(onClick = onRetryChapters) { Text("Retry Chapters") }
                 }
             }
+        } else if (!loading && chapters.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        if (chaptersExternalCount > 0)
+                            "No hosted pages in ${MangaLanguages.displayName(activeSeriesLang)} ($chaptersExternalCount external publisher links). Try another language above."
+                        else
+                            "No readable chapters available in ${MangaLanguages.displayName(activeSeriesLang)}.",
+                        color = MgMuted,
+                        fontSize = 12.5.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
 
         items(chapters, key = { it.id }) { ch ->
             val isRead = libraryEntry?.readChapterIds?.contains(ch.id) == true
-            val dl = downloads.firstOrNull { it.chapterId == ch.id && it.lang == "en" }
+            val dl = downloads.firstOrNull { it.chapterId == ch.id && it.lang.equals(activeSeriesLang, ignoreCase = true) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -986,7 +1042,7 @@ private fun MangaSeriesDetailScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Chapter ${ch.chapter}${if (ch.title.isNotBlank()) " - ${ch.title}" else ""}",
+                        text = ch.formattedTitle(),
                         color = if (isRead) MgMuted else Color.White,
                         fontSize = 13.sp,
                         fontWeight = if (isRead) FontWeight.Normal else FontWeight.SemiBold,

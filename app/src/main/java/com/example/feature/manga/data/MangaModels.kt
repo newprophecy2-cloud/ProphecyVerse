@@ -80,6 +80,13 @@ data class ChapterLanguageOption(
     val pagesCount: Int,
 )
 
+data class SeriesLanguageOption(
+    val code: String,
+    val name: String,
+    val chapterCount: Int = 0,
+    val readableCount: Int = 0,
+)
+
 object MangaLanguages {
     val ALL = listOf(
         MangaLanguageOption("en", "English", "English (Default)"),
@@ -94,16 +101,32 @@ object MangaLanguages {
         MangaLanguageOption("id", "Indonesian", "Bahasa Indonesia"),
         MangaLanguageOption("vi", "Vietnamese", "Tiếng Việt"),
         MangaLanguageOption("es", "Spanish", "Español"),
+        MangaLanguageOption("es-la", "Spanish (LATAM)", "Español (LATAM)"),
         MangaLanguageOption("pt", "Portuguese", "Português"),
+        MangaLanguageOption("pt-br", "Portuguese (Brazil)", "Português (Brasil)"),
         MangaLanguageOption("fr", "French", "Français"),
         MangaLanguageOption("de", "German", "Deutsch"),
         MangaLanguageOption("it", "Italian", "Italiano"),
         MangaLanguageOption("tr", "Turkish", "Türkçe"),
         MangaLanguageOption("ru", "Russian", "Русский"),
+        MangaLanguageOption("uk", "Ukrainian", "Українська"),
+        MangaLanguageOption("pl", "Polish", "Polski"),
+        MangaLanguageOption("ro", "Romanian", "Română"),
+        MangaLanguageOption("nl", "Dutch", "Nederlands"),
     )
 
-    fun displayName(code: String): String =
-        ALL.firstOrNull { it.code.equals(code, ignoreCase = true) }?.name ?: code.uppercase()
+    fun displayName(code: String): String {
+        val norm = code.trim().lowercase()
+        if (norm.isEmpty()) return "Unknown"
+        ALL.firstOrNull { it.code.equals(norm, ignoreCase = true) }?.let { return it.name }
+        if (norm == "zh-hk") return "Chinese (Traditional)"
+        if (norm == "ja-ro") return "Japanese (Romanized)"
+        if (norm == "ko-ro") return "Korean (Romanized)"
+        val locName = runCatching {
+            java.util.Locale.forLanguageTag(norm).getDisplayName(java.util.Locale.ENGLISH)
+        }.getOrNull()?.takeIf { it.isNotBlank() && !it.equals(norm, ignoreCase = true) }
+        return locName ?: norm.uppercase()
+    }
 }
 
 data class MangaTag(
@@ -127,6 +150,7 @@ data class MangaSeries(
     val publicationStatus: String = "ongoing",
     val year: Int? = null,
     val availableLanguages: List<String> = emptyList(),
+    val languageOptions: List<SeriesLanguageOption> = emptyList(),
     val latestChapter: String = "",
     val defaultReadingMode: MangaReadingMode = MangaReadingMode.VERTICAL,
     val updatedAt: String = "",
@@ -135,14 +159,25 @@ data class MangaSeries(
 data class MangaChapter(
     val id: String,
     val providerId: String = "mangadex",
-    val chapter: String,
+    val chapter: String? = null,
+    val displayLabel: String = "",
     val volume: String = "",
     val title: String = "",
     val translatedLanguage: String = "en",
     val pagesCount: Int = 0,
+    val readable: Boolean = true,
+    val isExternal: Boolean = false,
+    val externalUrl: String? = null,
     val publishAt: String = "",
     val scanlationGroup: String = "",
-)
+) {
+    fun formattedTitle(): String {
+        val base = displayLabel.ifBlank {
+            chapter?.takeIf { it.isNotBlank() }?.let { "Chapter $it" } ?: "Number unavailable"
+        }
+        return if (title.isNotBlank() && !base.equals(title, ignoreCase = true)) "$base - $title" else base
+    }
+}
 
 data class MangaChapterPages(
     val chapterId: String,
@@ -157,6 +192,10 @@ data class MangaChapterPageResult(
     val offset: Int,
     val hasMore: Boolean,
     val isIncomplete: Boolean = false,
+    val rawCount: Int = chapters.size,
+    val nextOffset: Int? = null,
+    val externalCount: Int = 0,
+    val unreadableCount: Int = 0,
 )
 
 data class MangaHomeData(

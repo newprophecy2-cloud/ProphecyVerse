@@ -219,8 +219,14 @@ object StreamingSegmentDownloader {
 
     private fun parseDashSegments(mpdUrl: String, xml: String): List<String> {
         val result = mutableListOf<String>()
-        val repId = Regex("<Representation[^>]*\\bid=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
-            .find(xml)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val repMatches = Regex("<Representation([^>]*)>", RegexOption.IGNORE_CASE).findAll(xml).toList()
+        val videoRep = repMatches.firstOrNull { m ->
+            val attrs = m.groupValues[1]
+            attrs.contains("video", ignoreCase = true) || attrs.contains("hev", ignoreCase = true) || attrs.contains("avc", ignoreCase = true)
+        } ?: repMatches.firstOrNull()
+        val repId = videoRep?.let {
+            Regex("\\bid=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(it.groupValues[1])?.groupValues?.getOrNull(1)?.trim()
+        }.orEmpty()
         val baseUrl = Regex("<BaseURL>([^<]+)</BaseURL>", RegexOption.IGNORE_CASE)
             .find(xml)?.groupValues?.getOrNull(1)?.trim()
         if (!baseUrl.isNullOrBlank() && !xml.contains("<SegmentTemplate", ignoreCase = true)) {
@@ -234,6 +240,8 @@ object StreamingSegmentDownloader {
             val init = Regex("initialization=\"([^\"]+)\"").find(attrs)?.groupValues?.getOrNull(1)
             val media = Regex("media=\"([^\"]+)\"").find(attrs)?.groupValues?.getOrNull(1)
             val startNumber = Regex("startNumber=\"(\\d+)\"").find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+            val timescale = Regex("timescale=\"(\\d+)\"").find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 1.0
+            val segDuration = Regex("duration=\"(\\d+)\"").find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
             val effectiveBase = if (!baseUrl.isNullOrBlank()) resolveUrl(mpdUrl, baseUrl) else mpdUrl
             if (!init.isNullOrBlank()) {
                 val initPath = init.replace("\$RepresentationID\$", repId)
@@ -241,20 +249,42 @@ object StreamingSegmentDownloader {
             }
             if (!media.isNullOrBlank()) {
                 val timelineMatches = Regex("<S[^>]*r=\"?(\\d+)\"?[^>]*/>").findAll(xml).toList()
-                val totalCount = if (timelineMatches.isNotEmpty()) {
-                    timelineMatches.sumOf { (it.groupValues[1].toIntOrNull() ?: 0) + 1 }
-                } else {
-                    Regex("<S\\b", RegexOption.IGNORE_CASE).findAll(xml).count().coerceAtLeast(1)
+                val sTagCount = Regex("<S\\b", RegexOption.IGNORE_CASE).findAll(xml).count()
+                val totalCount = when {
+                    timelineMatches.isNotEmpty() -> timelineMatches.sumOf { (it.groupValues[1].toIntOrNull() ?: 0) + 1 }
+                    sTagCount > 0 -> sTagCount
+                    segDuration != null && segDuration > 0.0 -> {
+                        val mpdDurSec = parseIso8601DurationSeconds(
+                            Regex("mediaPresentationDuration=\"([^\"]+)\"").find(xml)?.groupValues?.getOrNull(1)
+                        )
+                        if (mpdDurSec != null && mpdDurSec > 0.0) {
+                            kotlin.math.ceil(mpdDurSec / (segDuration / timescale)).toInt().coerceIn(1, 5000)
+                        } else 1
+                    }
+                    else -> 1
                 }
+                val numFmtRegex = Regex("\\\$Number(?:%0(\\d+)d)?\\\$")
                 for (n in startNumber until (startNumber + totalCount)) {
-                    val segPath = media
-                        .replace("\$RepresentationID\$", repId)
-                        .replace("\$Number\$", n.toString())
+                    var segPath = media.replace("\$RepresentationID\$", repId)
+                    segPath = numFmtRegex.replace(segPath) { mr ->
+                        val width = mr.groupValues.getOrNull(1)?.toIntOrNull()
+                        if (width != null && width > 0) n.toString().padStart(width, '0') else n.toString()
+                    }
                     result += resolveUrl(effectiveBase, segPath)
                 }
             }
         }
         return result
+    }
+
+    private fun parseIso8601DurationSeconds(raw: String?): Double? {
+        if (raw.isNullOrBlank()) return null
+        val m = Regex("^PT(?:(\\d+(?:\\.\\d+)?)H)?(?:(\\d+(?:\\.\\d+)?)M)?(?:(\\d+(?:\\.\\d+)?)S)?$", RegexOption.IGNORE_CASE)
+            .find(raw.trim()) ?: return null
+        val h = m.groupValues[1].toDoubleOrNull() ?: 0.0
+        val min = m.groupValues[2].toDoubleOrNull() ?: 0.0
+        val s = m.groupValues[3].toDoubleOrNull() ?: 0.0
+        return h * 3600.0 + min * 60.0 + s
     }
 
     private fun fetchText(client: OkHttpClient, url: String, headers: List<List<String>>): String {

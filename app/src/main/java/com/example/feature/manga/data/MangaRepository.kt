@@ -11,9 +11,11 @@ import org.json.JSONObject
 class MangaRepository(private val appContext: Context) {
 
     private val prefs = appContext.getSharedPreferences("pv_manga_cache", Context.MODE_PRIVATE)
-    private val defaultAdapter = CloudflareMangaDexAdapter(appContext)
+    private val defaultAdapter = CloudflareMangaDexAdapter(appContext, "mangadex")
+    private val namicomiAdapter = CloudflareMangaDexAdapter(appContext, "namicomi")
     private val adapters: Map<String, MangaProviderAdapter> = mapOf(
-        defaultAdapter.providerId to defaultAdapter
+        defaultAdapter.providerId to defaultAdapter,
+        namicomiAdapter.providerId to namicomiAdapter,
     )
 
     private data class CachedSearch(val items: List<MangaSeries>, val total: Int, val ts: Long)
@@ -170,6 +172,20 @@ class MangaRepository(private val appContext: Context) {
 
     suspend fun fetchSeriesDetails(mangaId: String, lang: String, providerId: String = "mangadex"): Result<Pair<MangaSeries, List<MangaSeries>>> =
         adapterFor(providerId).fetchSeriesDetails(mangaId, lang)
+
+    suspend fun fetchSeriesLanguages(mangaId: String, providerId: String = "mangadex"): Result<List<SeriesLanguageOption>> =
+        adapterFor(providerId).fetchSeriesLanguages(mangaId)
+
+    fun saveLanguageProgress(accountKey: String, mangaId: String, lang: String, chapterId: String, pageIndex: Int) {
+        prefs.edit().putString("prog_${accountKey}_${mangaId}_${lang.lowercase()}", "$chapterId|$pageIndex").apply()
+    }
+
+    fun getLanguageProgress(accountKey: String, mangaId: String, lang: String): Pair<String, Int>? {
+        val raw = prefs.getString("prog_${accountKey}_${mangaId}_${lang.lowercase()}", null) ?: return null
+        val parts = raw.split("|")
+        if (parts.size < 2) return null
+        return parts[0] to (parts[1].toIntOrNull() ?: 0)
+    }
 
     suspend fun fetchChaptersPage(
         mangaId: String,

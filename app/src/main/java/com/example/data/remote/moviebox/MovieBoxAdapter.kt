@@ -388,6 +388,9 @@ object MovieBoxAdapter {
             val subId = MovieBoxClient.extractStringId(dMap["subjectId"] ?: dMap["id"]).orEmpty()
             val lang = str(dMap["lanName"] ?: dMap["language"] ?: dMap["lang"]) ?: "Unknown"
             val label = str(dMap["title"] ?: dMap["name"] ?: dMap["lanName"]) ?: lang
+            // Do not treat subtitle-only editions ("Arabic sub", "Spanish sub") as audio dub tracks
+            val lower = lang.lowercase(Locale.ROOT)
+            if (lower.endsWith(" sub") || lower.contains(" subtitle")) continue
             dubs.add(MovieBoxDubTrack(subjectId = subId, language = lang, label = label))
         }
 
@@ -620,6 +623,10 @@ object MovieBoxAdapter {
                         (total.toDouble() * scale).toLong()
                     }
                 }
+                val isManifest = playableUrl.contains(".mpd", ignoreCase = true) ||
+                    playableUrl.contains(".m3u8", ignoreCase = true) ||
+                    formatType.equals("DASH", ignoreCase = true) ||
+                    formatType.equals("HLS", ignoreCase = true)
                 releases.add(
                     MovieBoxRelease(
                         filename = filename,
@@ -634,10 +641,10 @@ object MovieBoxAdapter {
                                 label = "$resLabel $codecDisp",
                                 url = playableUrl,
                                 headers = headers,
-                                directFile = true
+                                directFile = !isManifest
                             )
                         ),
-                        resourceId = streamId
+                        resourceId = if (isManifest) null else streamId
                     )
                 )
             }
@@ -712,7 +719,7 @@ object MovieBoxAdapter {
         return BCDN_HOST_REGEX.matches(host)
     }
 
-    private val BCDN_HOST_REGEX = Regex("^bcdn[0-9]*\\..*")
+    private val BCDN_HOST_REGEX = Regex("^(?:bcdn|macdn)[0-9]*\\..*")
 
     fun placeholderStreamCount(payload: Map<String, Any?>): Int =
         asList(payload["streams"]).count { raw ->

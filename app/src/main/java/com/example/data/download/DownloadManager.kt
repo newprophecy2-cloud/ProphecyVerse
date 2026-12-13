@@ -449,7 +449,7 @@ class DownloadManager private constructor(
             downloadedBytes = 0L
             response = okHttpClient.newCall(
                 Request.Builder().url(url).apply {
-                    headers.forEach { if (it.size >= 2) header(it[0], it[1]) }
+                    effectiveHeaders.forEach { if (it.size >= 2) header(it[0], it[1]) }
                 }.build()
             ).execute()
         }
@@ -465,7 +465,7 @@ class DownloadManager private constructor(
                 downloadedBytes = 0L
                 response = okHttpClient.newCall(
                     Request.Builder().url(url).apply {
-                        headers.forEach { if (it.size >= 2) header(it[0], it[1]) }
+                        effectiveHeaders.forEach { if (it.size >= 2) header(it[0], it[1]) }
                     }.build()
                 ).execute()
             }
@@ -478,7 +478,7 @@ class DownloadManager private constructor(
                 downloadedBytes = 0L
                 val restartResp = okHttpClient.newCall(
                     Request.Builder().url(url).apply {
-                        headers.forEach { if (it.size >= 2) header(it[0], it[1]) }
+                        effectiveHeaders.forEach { if (it.size >= 2) header(it[0], it[1]) }
                     }.build()
                 ).execute()
                 if (!restartResp.isSuccessful) {

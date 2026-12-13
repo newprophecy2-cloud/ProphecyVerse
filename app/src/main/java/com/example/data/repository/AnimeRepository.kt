@@ -3399,34 +3399,39 @@ class AnimeRepository(
 
                 if (d1Hit != null) {
                     val restoredHeaders = d1Hit.safeHeaders
-                    val data = DirectPlayData(
-                        mode = "direct",
-                        sourceId = normSourceId,
-                        playbackUrl = d1Hit.streamUrl,
-                        urlType = inferUrlTypeFromUrl(d1Hit.streamUrl, d1Hit.contentType, d1Hit.urlType),
-                        compatibility = "verified",
-                        requiresHeaders = restoredHeaders.isNotEmpty(),
-                        headers = restoredHeaders,
-                        contentType = d1Hit.contentType,
-                        expiresAt = d1Hit.expiresAt ?: candidate.expiresAt
-                    )
-                    if (SourceIdentityValidator.validateDirectPlayData(data, normSourceId).isValid) {
-                        memoryCache.putResolvedPlayback(
+                    val inferredType = inferUrlTypeFromUrl(d1Hit.streamUrl, d1Hit.contentType, d1Hit.urlType)
+                    val missingCookieForDash = (inferredType == "dash" || d1Hit.streamUrl.contains(".mpd", ignoreCase = true) || d1Hit.streamUrl.contains("sbcdn", ignoreCase = true)) &&
+                        restoredHeaders.none { it.size >= 2 && it[0].equals("Cookie", ignoreCase = true) && it[1].isNotBlank() }
+                    if (!missingCookieForDash) {
+                        val data = DirectPlayData(
+                            mode = "direct",
                             sourceId = normSourceId,
-                            data = data,
-                            scopeKey = scopeKey,
-                            providerId = candidateProviderId,
-                            backendEpisodeId = d1Hit.episodeId
+                            playbackUrl = d1Hit.streamUrl,
+                            urlType = inferredType,
+                            compatibility = "verified",
+                            requiresHeaders = restoredHeaders.isNotEmpty(),
+                            headers = restoredHeaders,
+                            contentType = d1Hit.contentType,
+                            expiresAt = d1Hit.expiresAt ?: candidate.expiresAt
                         )
-                        val elapsed = MonotonicMetrics.recordDuration("playback_startup_ms", playbackResolveStarted, "tier=D1")
-                        return ResolvedStreamPlayback(
-                            source = candidate,
-                            directData = data,
-                            candidates = filterRemainingCandidates(orderedSources, candidate, candidateProviderId),
-                            fromCache = true,
-                            cacheTier = "D1",
-                            resolveDurationMs = elapsed
-                        )
+                        if (SourceIdentityValidator.validateDirectPlayData(data, normSourceId).isValid) {
+                            memoryCache.putResolvedPlayback(
+                                sourceId = normSourceId,
+                                data = data,
+                                scopeKey = scopeKey,
+                                providerId = candidateProviderId,
+                                backendEpisodeId = d1Hit.episodeId
+                            )
+                            val elapsed = MonotonicMetrics.recordDuration("playback_startup_ms", playbackResolveStarted, "tier=D1")
+                            return ResolvedStreamPlayback(
+                                source = candidate,
+                                directData = data,
+                                candidates = filterRemainingCandidates(orderedSources, candidate, candidateProviderId),
+                                fromCache = true,
+                                cacheTier = "D1",
+                                resolveDurationMs = elapsed
+                            )
+                        }
                     }
                 }
             }
@@ -4079,9 +4084,20 @@ class AnimeRepository(
         val resolvedEpisodeId = explicitEpisodeId.takeIf { it.isNotBlank() }
             ?: scopeBackendEpId?.takeIf { it.isNotBlank() }
             ?: normScope?.let { sc ->
-                if (sc.startsWith("movie:") || sc.startsWith("movie_")) "movie_${scopeContentKey.orEmpty()}_e1"
-                else if (sc.contains(":s") && sc.contains(":e")) "${scopeContentKey.orEmpty()}_s${sc.substringAfter(":s").substringBefore(":e")}_e${sc.substringAfter(":e")}"
-                else null
+                val ck = scopeContentKey.orEmpty()
+                if (ck.startsWith("mb_")) {
+                    if (sc.startsWith("movie:") || sc.startsWith("movie_")) {
+                        com.example.data.remote.moviebox.MovieBoxProphecyApiService.toEpisodeId(ck, 0, 0)
+                    } else if (sc.contains(":s") && sc.contains(":e")) {
+                        val se = sc.substringAfter(":s").substringBefore(":e").toIntOrNull() ?: 1
+                        val ep = sc.substringAfter(":e").toIntOrNull() ?: 1
+                        com.example.data.remote.moviebox.MovieBoxProphecyApiService.toEpisodeId(ck, se, ep)
+                    } else null
+                } else {
+                    if (sc.startsWith("movie:") || sc.startsWith("movie_")) "movie_${ck}_e1"
+                    else if (sc.contains(":s") && sc.contains(":e")) "${ck}_s${sc.substringAfter(":s").substringBefore(":e")}_e${sc.substringAfter(":e")}"
+                    else null
+                }
             }.orEmpty()
 
         PlaybackDiagnosticsLogger.log(
@@ -4120,27 +4136,32 @@ class AnimeRepository(
                 )
                 if (d1Hit != null) {
                     val restoredHeaders = d1Hit.safeHeaders
-                    val d1PlayData = DirectPlayData(
-                        mode = "direct",
-                        sourceId = normSourceId,
-                        playbackUrl = d1Hit.streamUrl,
-                        urlType = inferUrlTypeFromUrl(d1Hit.streamUrl, d1Hit.contentType, d1Hit.urlType),
-                        compatibility = "verified",
-                        requiresHeaders = restoredHeaders.isNotEmpty(),
-                        headers = restoredHeaders,
-                        contentType = d1Hit.contentType,
-                        expiresAt = d1Hit.expiresAt
-                    )
-                    if (SourceIdentityValidator.validateDirectPlayData(d1PlayData, normSourceId).isValid) {
-                        memoryCache.putResolvedPlayback(normSourceId, d1PlayData, normScope, normProvider, memEpisodeKey)
-                        PlaybackDiagnosticsLogger.log(
-                            event = PlaybackDiagnosticEvent.PLAYBACK_RESOLUTION_SUCCEEDED,
-                            animeId = resolvedAnimeId.takeIf { it.isNotBlank() },
-                            episodeId = resolvedEpisodeId.takeIf { it.isNotBlank() },
+                    val inferredType = inferUrlTypeFromUrl(d1Hit.streamUrl, d1Hit.contentType, d1Hit.urlType)
+                    val missingCookieForDash = (inferredType == "dash" || d1Hit.streamUrl.contains(".mpd", ignoreCase = true) || d1Hit.streamUrl.contains("sbcdn", ignoreCase = true)) &&
+                        restoredHeaders.none { it.size >= 2 && it[0].equals("Cookie", ignoreCase = true) && it[1].isNotBlank() }
+                    if (!missingCookieForDash) {
+                        val d1PlayData = DirectPlayData(
+                            mode = "direct",
                             sourceId = normSourceId,
-                            detail = "tier=D1"
+                            playbackUrl = d1Hit.streamUrl,
+                            urlType = inferredType,
+                            compatibility = "verified",
+                            requiresHeaders = restoredHeaders.isNotEmpty(),
+                            headers = restoredHeaders,
+                            contentType = d1Hit.contentType,
+                            expiresAt = d1Hit.expiresAt
                         )
-                        return Result.success(d1PlayData)
+                        if (SourceIdentityValidator.validateDirectPlayData(d1PlayData, normSourceId).isValid) {
+                            memoryCache.putResolvedPlayback(normSourceId, d1PlayData, normScope, normProvider, memEpisodeKey)
+                            PlaybackDiagnosticsLogger.log(
+                                event = PlaybackDiagnosticEvent.PLAYBACK_RESOLUTION_SUCCEEDED,
+                                animeId = resolvedAnimeId.takeIf { it.isNotBlank() },
+                                episodeId = resolvedEpisodeId.takeIf { it.isNotBlank() },
+                                sourceId = normSourceId,
+                                detail = "tier=D1"
+                            )
+                            return Result.success(d1PlayData)
+                        }
                     }
                 }
             }

@@ -125,6 +125,17 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     private val _chaptersAsc = MutableStateFlow(false)
     val chaptersAsc: StateFlow<Boolean> = _chaptersAsc.asStateFlow()
 
+    private val _seriesLanguages = MutableStateFlow<List<SeriesLanguageOption>>(emptyList())
+    val seriesLanguages: StateFlow<List<SeriesLanguageOption>> = _seriesLanguages.asStateFlow()
+
+    private val _activeSeriesLang = MutableStateFlow(repository.getSelectedLanguage())
+    val activeSeriesLang: StateFlow<String> = _activeSeriesLang.asStateFlow()
+
+    private val _chaptersExternalCount = MutableStateFlow(0)
+    val chaptersExternalCount: StateFlow<Int> = _chaptersExternalCount.asStateFlow()
+
+    private var chaptersNextOffset: Int? = null
+
     private val _detailLoading = MutableStateFlow(false)
     val detailLoading: StateFlow<Boolean> = _detailLoading.asStateFlow()
 
@@ -337,20 +348,58 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         _searchHistory.value = emptyList()
     }
 
+    private fun resolveInitialSeriesLang(series: MangaSeries): String {
+        val avail = series.availableLanguages
+        val pref = _selectedLang.value
+        if (avail.isEmpty()) return pref.ifBlank { "en" }
+        avail.firstOrNull { it.equals(pref, ignoreCase = true) }?.let { return it }
+        avail.firstOrNull { it.equals("en", ignoreCase = true) }?.let { return it }
+        return avail.first()
+    }
+
+    fun selectSeriesLanguage(lang: String) {
+        val s = _detailSeries.value ?: return
+        val clean = lang.trim().lowercase().ifBlank { "en" }
+        if (_activeSeriesLang.value == clean && _detailChapters.value.isNotEmpty()) return
+        _activeSeriesLang.value = clean
+        _activeChapterLang.value = clean
+        _detailChapters.value = emptyList()
+        _chaptersHasMore.value = false
+        chaptersNextOffset = null
+        viewModelScope.launch {
+            _detailLoading.value = true
+            loadChaptersFirstPage(s.id, s.providerId, clean)
+            _detailLoading.value = false
+        }
+    }
+
     fun openSeries(series: MangaSeries) {
         _detailSeries.value = series
         _detailChapters.value = emptyList()
         _chaptersHasMore.value = false
         _chaptersError.value = null
+        _chaptersExternalCount.value = 0
+        chaptersNextOffset = null
+        _seriesLanguages.value = series.languageOptions
+        val initialLang = resolveInitialSeriesLang(series)
+        _activeSeriesLang.value = initialLang
         repository.recordRecentlyViewed(series)
         _recentlyViewed.value = repository.getRecentlyViewed()
         viewModelScope.launch {
             _detailLoading.value = true
-            repository.fetchSeriesDetails(series.id, _selectedLang.value, series.providerId).onSuccess { (full, rel) ->
+            launch {
+                repository.fetchSeriesLanguages(series.id, series.providerId).onSuccess { langs ->
+                    if (langs.isNotEmpty()) _seriesLanguages.value = langs
+                }
+            }
+            repository.fetchSeriesDetails(series.id, initialLang, series.providerId).onSuccess { (full, rel) ->
                 _detailSeries.value = full
                 _detailRelated.value = rel
+                if (_seriesLanguages.value.isEmpty()) {
+                    _seriesLanguages.value = full.languageOptions
+                }
             }
-            loadChaptersFirstPage(series.id, series.providerId)
+            loadChaptersFirstPage(series.id, series.providerId, initialLang)
             _detailLoading.value = false
         }
     }
@@ -358,12 +407,22 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     fun openSeriesById(mangaId: String, chapterIdToOpen: String? = null) {
         viewModelScope.launch {
             _detailLoading.value = true
+            _chaptersExternalCount.value = 0
+            chaptersNextOffset = null
+            launch {
+                repository.fetchSeriesLanguages(mangaId).onSuccess { langs ->
+                    if (langs.isNotEmpty()) _seriesLanguages.value = langs
+                }
+            }
             repository.fetchSeriesDetails(mangaId, _selectedLang.value).onSuccess { (full, rel) ->
                 _detailSeries.value = full
                 _detailRelated.value = rel
+                if (_seriesLanguages.value.isEmpty()) _seriesLanguages.value = full.languageOptions
+                val initialLang = resolveInitialSeriesLang(full)
+                _activeSeriesLang.value = initialLang
                 repository.recordRecentlyViewed(full)
                 _recentlyViewed.value = repository.getRecentlyViewed()
-                loadChaptersFirstPage(full.id, full.providerId)
+                loadChaptersFirstPage(full.id, full.providerId, initialLang)
                 if (!chapterIdToOpen.isNullOrBlank()) {
                     _detailChapters.value.firstOrNull { it.id == chapterIdToOpen }?.let { ch ->
                         openChapterDownloadFirst(ch)
@@ -384,7 +443,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         val ch = MangaChapter(
             id = dl.chapterId,
             providerId = dl.providerId,
-            chapter = dl.chapterNum,
+            chapter = dl.chapterNum.takeIf { it.isNotBlank() },
             translatedLanguage = dl.lang,
             pagesCount = dl.totalPages,
         )
@@ -392,17 +451,20 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         _activeChapterLang.value = dl.lang
         _activeChapter.value = ch
         val libEntry = _library.value.firstOrNull { it.mangaId == series.id }
-        _readerInitialPage.value = if (libEntry?.lastChapterId == ch.id) libEntry.lastPage else 0
+        val langProg = repository.getLanguageProgress(accountKey(), series.id, dl.lang)
+        _readerInitialPage.value = if (langProg?.first == ch.id) langProg.second else if (libEntry?.lastChapterId == ch.id) libEntry.lastPage else 0
         _readerMode.value = libEntry?.readingMode ?: _readerPrefs.value.defaultMode
         _readerPages.value = localPages.map { "file://$it" }
         _readerError.value = null
         _readerLoading.value = false
     }
 
-    private suspend fun loadChaptersFirstPage(mangaId: String, providerId: String = "mangadex") {
+    private suspend fun loadChaptersFirstPage(
+        mangaId: String,
+        providerId: String = "mangadex",
+        lang: String = _activeSeriesLang.value,
+    ) {
         _chaptersError.value = null
-        // Always load default English ("en") chapters for the chapter list
-        val lang = "en"
         repository.fetchChaptersPage(
             mangaId = mangaId,
             lang = lang,
@@ -413,6 +475,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
             _detailChapters.value = page.chapters.distinctBy { it.id }
             _chaptersTotal.value = page.total
             _chaptersHasMore.value = page.hasMore
+            _chaptersExternalCount.value = page.externalCount
+            chaptersNextOffset = page.nextOffset ?: if (page.hasMore) page.offset + page.rawCount else null
         }.onFailure { err ->
             _chaptersError.value = err.message ?: "Failed to load chapters."
         }
@@ -421,12 +485,12 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     fun loadMoreChapters() {
         val s = _detailSeries.value ?: return
         if (_chaptersLoadingMore.value || !_chaptersHasMore.value) return
+        val nextOffset = chaptersNextOffset ?: return
         viewModelScope.launch {
             _chaptersLoadingMore.value = true
-            val nextOffset = _detailChapters.value.size
             repository.fetchChaptersPage(
                 mangaId = s.id,
-                lang = "en",
+                lang = _activeSeriesLang.value,
                 order = if (_chaptersAsc.value) "asc" else "desc",
                 offset = nextOffset,
                 providerId = s.providerId
@@ -434,6 +498,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
                 _detailChapters.value = (_detailChapters.value + page.chapters).distinctBy { it.id }
                 _chaptersTotal.value = page.total
                 _chaptersHasMore.value = page.hasMore
+                _chaptersExternalCount.value += page.externalCount
+                chaptersNextOffset = page.nextOffset ?: if (page.hasMore) page.offset + page.rawCount else null
             }.onFailure { err ->
                 _chaptersError.value = err.message
             }
@@ -445,7 +511,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         val s = _detailSeries.value ?: return
         viewModelScope.launch {
             _detailLoading.value = true
-            loadChaptersFirstPage(s.id, s.providerId)
+            loadChaptersFirstPage(s.id, s.providerId, _activeSeriesLang.value)
             _detailLoading.value = false
         }
     }
@@ -458,6 +524,9 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     fun closeSeries() {
         _detailSeries.value = null
         _detailChapters.value = emptyList()
+        _seriesLanguages.value = emptyList()
+        _chaptersExternalCount.value = 0
+        chaptersNextOffset = null
         _downloadGate.value = null
     }
 
@@ -522,57 +591,48 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Download-First Reading Architecture:
-     * 1. Check verified local copy for (chapterId, lang).
-     * 2. If complete verified local copy exists -> open Reader immediately.
-     * 3. Otherwise -> download all pages atomically, verify integrity, sync D1 metadata, then open Reader.
+     * Fast Online + Offline-Ready Reading Architecture:
+     * 1. If a verified local copy exists -> open Reader immediately from disk (zero network).
+     * 2. Otherwise -> fetch chapter page URLs and open Reader immediately for lazy progressive loading.
      */
     fun openChapterDownloadFirst(chapter: MangaChapter, langOverride: String? = null) {
         val series = _detailSeries.value ?: return
-        val targetLang = langOverride ?: _selectedLang.value.ifBlank { "en" }
+        val targetLang = (langOverride ?: chapter.translatedLanguage.ifBlank { _activeSeriesLang.value }).ifBlank { "en" }
 
         val verifiedLocal = downloadManager.getVerifiedLocalPages(series.providerId, chapter.id, targetLang)
         if (verifiedLocal != null) {
-            launchReaderWithLocalPages(series, chapter, targetLang, verifiedLocal)
+            launchReaderWithPages(series, chapter, targetLang, verifiedLocal.map { "file://$it" })
             return
         }
 
         chapterDownloadJob?.cancel()
-        _downloadGate.value = ChapterDownloadGateState(chapter = chapter, lang = targetLang, isDownloading = true)
+        _downloadGate.value = null
+        val libEntry = _library.value.firstOrNull { it.mangaId == series.id }
+        val langProg = repository.getLanguageProgress(accountKey(), series.id, targetLang)
+        val startPage = if (langProg?.first == chapter.id) langProg.second else if (libEntry?.lastChapterId == chapter.id) libEntry.lastPage else 0
+        _readerMode.value = libEntry?.readingMode ?: series.defaultReadingMode
+        _readerInitialPage.value = startPage
+        _activeChapterLang.value = targetLang
+        _activeChapter.value = chapter
+        _readerPages.value = emptyList()
+        _readerError.value = null
+        _readerLoading.value = true
+
         chapterDownloadJob = viewModelScope.launch {
             val pagesRes = repository.fetchChapterPages(chapter.id, series.providerId)
             val cp = pagesRes.getOrNull()
             if (cp == null) {
-                _downloadGate.value = ChapterDownloadGateState(
-                    chapter = chapter,
-                    lang = targetLang,
-                    isDownloading = false,
-                    error = pagesRes.exceptionOrNull()?.message ?: "Unable to fetch chapter pages."
-                )
+                _readerLoading.value = false
+                _readerError.value = pagesRes.exceptionOrNull()?.message ?: "Unable to fetch chapter pages."
                 return@launch
             }
             val urls = if (_readerPrefs.value.dataSaver && cp.pagesDataSaver.isNotEmpty()) cp.pagesDataSaver else cp.pages
-            val dlRes = downloadManager.downloadChapter(
-                providerId = series.providerId,
-                mangaId = series.id,
-                mangaTitle = series.title,
-                chapterId = chapter.id,
-                chapterNum = chapter.chapter,
-                lang = targetLang,
-                pageUrls = urls,
-            )
-            dlRes.onSuccess { done ->
-                _downloadGate.value = null
-                viewModelScope.launch { repository.syncDownloadMetadataRemote(done) }
-                launchReaderWithLocalPages(series, chapter, targetLang, done.localPaths)
-            }.onFailure { err ->
-                _downloadGate.value = ChapterDownloadGateState(
-                    chapter = chapter,
-                    lang = targetLang,
-                    isDownloading = false,
-                    error = err.message ?: "Chapter download failed."
-                )
+            if (urls.isEmpty()) {
+                _readerLoading.value = false
+                _readerError.value = "No readable pages are available for this chapter."
+                return@launch
             }
+            launchReaderWithPages(series, chapter, targetLang, urls)
         }
     }
 
@@ -581,14 +641,15 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         _downloadGate.value = null
     }
 
-    private fun launchReaderWithLocalPages(
+    private fun launchReaderWithPages(
         series: MangaSeries,
         chapter: MangaChapter,
         lang: String,
-        localPaths: List<String>,
+        pageUrls: List<String>,
     ) {
         val libEntry = _library.value.firstOrNull { it.mangaId == series.id }
-        val startPage = if (libEntry?.lastChapterId == chapter.id) libEntry.lastPage else 0
+        val langProg = repository.getLanguageProgress(accountKey(), series.id, lang)
+        val startPage = if (langProg?.first == chapter.id) langProg.second else if (libEntry?.lastChapterId == chapter.id) libEntry.lastPage else 0
         val mode = libEntry?.readingMode ?: series.defaultReadingMode
         _readerMode.value = mode
         _readerInitialPage.value = startPage
@@ -596,8 +657,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         _activeChapter.value = chapter
         _readerError.value = null
         _readerLoading.value = false
-        _readerPages.value = localPaths.map { "file://$it" }
-        loadActiveChapterLanguages(series.id, chapter.chapter, series.providerId)
+        _readerPages.value = pageUrls
+        loadActiveChapterLanguages(series.id, chapter.chapter.orEmpty(), series.providerId)
     }
 
     private fun loadActiveChapterLanguages(mangaId: String, chapterNum: String, providerId: String) {
@@ -614,7 +675,12 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         if (verifiedLocal != null) {
             _selectedLang.value = option.lang
             repository.saveSelectedLanguage(option.lang)
-            launchReaderWithLocalPages(series, ch.copy(id = option.chapterId, translatedLanguage = option.lang), option.lang, verifiedLocal)
+            launchReaderWithPages(
+                series,
+                ch.copy(id = option.chapterId, translatedLanguage = option.lang),
+                option.lang,
+                verifiedLocal.map { "file://$it" }
+            )
             return
         }
         viewModelScope.launch {
@@ -628,23 +694,14 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val urls = if (_readerPrefs.value.dataSaver && cp.pagesDataSaver.isNotEmpty()) cp.pagesDataSaver else cp.pages
-            downloadManager.downloadChapter(
-                providerId = series.providerId,
-                mangaId = series.id,
-                mangaTitle = series.title,
-                chapterId = option.chapterId,
-                chapterNum = option.chapter,
-                lang = option.lang,
-                pageUrls = urls,
-            ).onSuccess { done ->
-                _selectedLang.value = option.lang
-                repository.saveSelectedLanguage(option.lang)
-                viewModelScope.launch { repository.syncDownloadMetadataRemote(done) }
-                launchReaderWithLocalPages(series, ch.copy(id = option.chapterId, translatedLanguage = option.lang), option.lang, done.localPaths)
-            }.onFailure { err ->
-                _readerLoading.value = false
-                _readerError.value = err.message ?: "Failed downloading ${MangaLanguages.displayName(option.lang)}."
-            }
+            _selectedLang.value = option.lang
+            repository.saveSelectedLanguage(option.lang)
+            launchReaderWithPages(
+                series,
+                ch.copy(id = option.chapterId, translatedLanguage = option.lang),
+                option.lang,
+                urls
+            )
         }
     }
 
@@ -663,6 +720,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         mode: MangaReadingMode = _readerMode.value,
     ) {
         val key = accountKey()
+        val lang = _activeChapterLang.value.ifBlank { _activeSeriesLang.value }
+        repository.saveLanguageProgress(key, series.id, lang, chapter.id, pageIndex)
         val list = _library.value.toMutableList()
         val idx = list.indexOfFirst { it.mangaId == series.id }
         val now = System.currentTimeMillis()
@@ -673,9 +732,9 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
             title = series.title,
             coverUrl = series.coverUrl,
         )).copy(
-            selectedLang = _activeChapterLang.value,
+            selectedLang = lang,
             lastChapterId = chapter.id,
-            lastChapterNum = chapter.chapter,
+            lastChapterNum = chapter.chapter ?: chapter.displayLabel,
             lastPage = pageIndex,
             readingPercent = percent,
             readingMode = mode,
@@ -695,7 +754,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         _availableChapterLanguages.value = emptyList()
     }
 
-    fun downloadChapter(series: MangaSeries, chapter: MangaChapter, lang: String = "en") {
+    fun downloadChapter(series: MangaSeries, chapter: MangaChapter, lang: String = _activeSeriesLang.value) {
         viewModelScope.launch {
             repository.fetchChapterPages(chapter.id, series.providerId).onSuccess { cp ->
                 val urls = if (_readerPrefs.value.dataSaver && cp.pagesDataSaver.isNotEmpty()) cp.pagesDataSaver else cp.pages
@@ -704,7 +763,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
                     mangaId = series.id,
                     mangaTitle = series.title,
                     chapterId = chapter.id,
-                    chapterNum = chapter.chapter,
+                    chapterNum = chapter.chapter ?: chapter.displayLabel,
                     lang = lang,
                     pageUrls = urls,
                 ).onSuccess { done ->

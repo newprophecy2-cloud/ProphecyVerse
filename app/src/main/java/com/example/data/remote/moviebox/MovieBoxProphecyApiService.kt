@@ -331,7 +331,7 @@ class MovieBoxProphecyApiService(
                 val mirror = rel.mirrors.firstOrNull() ?: return@forEachIndexed
                 val sourceId = "mb_src_${subjectId}_${season}_${episode}_$idx"
                 val contentType = inferContentType(mirror.url)
-                val lang = rel.language ?: "English"
+                val lang = rel.language?.takeIf { it.isNotBlank() }
 
                 val cached = CachedResolvedStream(
                     episodeId = episodeId,
@@ -462,8 +462,14 @@ class MovieBoxProphecyApiService(
         val resourceId = normSource?.let { resolvedStreamsCache[it]?.resourceId }
             ?: episodeSourceIdsIndex[episodeKey].orEmpty().firstNotNullOfOrNull { resolvedStreamsCache[it]?.resourceId }
             ?: resolvedStreamsCache.values.firstOrNull {
-                it.episodeId == episodeKey || it.episodeId.startsWith("mb:$subjectId:")
+                (it.episodeId == episodeKey || it.episodeId.startsWith("mb:$subjectId:")) && !it.resourceId.isNullOrBlank()
             }?.resourceId
+            ?: runCatching {
+                val resPayload = client.getEpisodeResources(subjectId, season, episode, resolution = 0)
+                MovieBoxAdapter.asList(resPayload["list"])
+                    .mapNotNull { MovieBoxAdapter.asMap(it) }
+                    .firstNotNullOfOrNull { MovieBoxClient.extractStringId(it["resourceId"]) }
+            }.getOrNull()
             ?: runCatching {
                 val releases = collectEpisodeReleases(subjectId, season, episode)
                 releases.firstNotNullOfOrNull { it.resourceId }
@@ -812,8 +818,16 @@ class MovieBoxProphecyApiService(
                 val ep = parts[3].removePrefix("e").toIntOrNull() ?: return null
                 return Triple(sid, se, ep)
             }
+            val seriesMatch = Regex("^(?:mb_)?([0-9]+)_s(\\d+)_e(\\d+)$").find(trimmed)
+            if (seriesMatch != null) {
+                val sid = seriesMatch.groupValues[1]
+                val se = seriesMatch.groupValues[2].toIntOrNull() ?: return null
+                val ep = seriesMatch.groupValues[3].toIntOrNull() ?: return null
+                return Triple(sid, se, ep)
+            }
             if (trimmed.startsWith("movie_")) {
-                val sid = extractSubjectId(trimmed).takeIf { it.isNotBlank() } ?: return null
+                val cleaned = trimmed.removeSuffix("_e1")
+                val sid = extractSubjectId(cleaned).takeIf { it.isNotBlank() } ?: return null
                 return Triple(sid, 0, 0)
             }
             return null
