@@ -33,3 +33,13 @@
 -keep class com.example.ads.** { *; }
 -keep class com.unity3d.ads.** { *; }
 -keep class com.unity3d.services.** { *; }
+
+# Release hardening: hide source filenames, flatten obfuscated packages, strip debug/verbose logs
+-renamesourcefileattribute SourceFile
+-repackageclasses 'o'
+-assumenosideeffects class android.util.Log {
+    public static boolean isLoggable(java.lang.String, int);
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

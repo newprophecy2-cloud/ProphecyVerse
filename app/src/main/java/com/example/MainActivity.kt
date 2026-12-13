@@ -186,6 +186,7 @@ class MainActivity : ComponentActivity() {
         )
         com.example.data.remote.NetworkModule.initializeHttpCache(applicationContext)
         com.example.data.d1.D1CachePolicy.init(applicationContext)
+        com.example.core.security.AppIntegrityGuard.verify(applicationContext)
         com.example.ads.GlobalAdManager.getInstance(applicationContext).initialize(this)
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { com.example.data.cloudflare.CloudflareApiClient.ensureAttestedSession(applicationContext) }
