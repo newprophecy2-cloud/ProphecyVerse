@@ -1233,6 +1233,7 @@ class PlayerViewModel(
                             urlType = "direct",
                             compatibility = "verified"
                         )
+                        val offlineSubs = com.example.data.subtitles.SubtitleRepository.findOfflineSubtitlesForVideo(download.localFilePath)
                         playerManager.initializePlayer(
                             directData = directData,
                             startPositionMs = lastSavedPos,
@@ -1240,7 +1241,8 @@ class PlayerViewModel(
                             onRetryNeeded = {},
                             providerName = "Offline",
                             sessionIdentity = PlayerManager.PlaybackSessionIdentity(animeId, episode.seasonNumber, episode.id, requestGeneration),
-                            cacheTier = "OFFLINE"
+                            cacheTier = "OFFLINE",
+                            externalSubtitles = offlineSubs
                         )
                         return@launch
                     }
@@ -1279,18 +1281,12 @@ class PlayerViewModel(
                     }
 
                     _externalSubtitles.value = emptyList()
-                    viewModelScope.launch {
-                        val bgSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
-                            runCatching {
-                                withTimeoutOrNull(3000L) {
-                                    mbService.fetchExternalSubtitles(animeId, episode.seasonNumber, episode.episodeNumber, prepared.source.id)
-                                }
-                            }.getOrNull()
-                        }.orEmpty()
-                        if (bgSubs.isNotEmpty() && requestGeneration == playbackGeneration) {
-                            _externalSubtitles.value = bgSubs
-                        }
-                    }
+                    launchSubtitleAutoLoadAndPreDownload(
+                        targetAnimeId = animeId,
+                        episode = episode,
+                        sourceId = prepared.source.id,
+                        requestGeneration = requestGeneration
+                    )
                     val extSubTracks = emptyList<PlayerManager.ExternalSubtitleTrack>()
 
                     playerManager.initializePlayer(
@@ -1765,20 +1761,13 @@ class PlayerViewModel(
                     }.getOrNull()
                 }.orEmpty()
                 _externalSubtitles.value = fetchedSubs
-                if (fetchedSubs.isEmpty()) {
-                    viewModelScope.launch {
-                        val bgSubs = (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
-                            runCatching {
-                                withTimeoutOrNull(3000L) {
-                                    mbService.fetchExternalSubtitles(targetAnimeId, episode.seasonNumber, episode.episodeNumber, source.id)
-                                }
-                            }.getOrNull()
-                        }.orEmpty()
-                        if (bgSubs.isNotEmpty() && requestGeneration == playbackGeneration) {
-                            _externalSubtitles.value = bgSubs
-                        }
-                    }
-                }
+                launchSubtitleAutoLoadAndPreDownload(
+                    targetAnimeId = targetAnimeId,
+                    episode = episode,
+                    sourceId = source.id,
+                    requestGeneration = requestGeneration,
+                    skipMovieBoxFetch = fetchedSubs.isNotEmpty()
+                )
                 val extSubTracks = fetchedSubs.map {
                     PlayerManager.ExternalSubtitleTrack(name = it.name, url = it.url, language = it.name)
                 }
@@ -1898,6 +1887,134 @@ class PlayerViewModel(
         }
     }
 
+    private fun launchSubtitleAutoLoadAndPreDownload(
+        targetAnimeId: String,
+        episode: EpisodeEntry,
+        sourceId: String,
+        requestGeneration: Long,
+        skipMovieBoxFetch: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val appCtx = getApplication<android.app.Application>()
+            val isPremium = runCatching {
+                com.example.data.membership.MembershipRepository.getInstance(appCtx)
+                    .entitlement.value.canUsePremiumBenefits()
+            }.getOrDefault(false)
+
+            val mbSubs = if (!skipMovieBoxFetch) {
+                (NetworkModule.prophecyVerseApi as? MovieBoxProphecyApiService)?.let { mbService ->
+                    runCatching {
+                        withTimeoutOrNull(4500L) {
+                            mbService.fetchExternalSubtitles(targetAnimeId, episode.seasonNumber, episode.episodeNumber, sourceId)
+                        }
+                    }.getOrNull()
+                }.orEmpty()
+            } else {
+                _externalSubtitles.value
+            }
+
+            if (requestGeneration != playbackGeneration) return@launch
+
+            val tracksToAttach = mutableListOf<PlayerManager.ExternalSubtitleTrack>()
+            if (mbSubs.isNotEmpty()) {
+                _externalSubtitles.value = mbSubs
+                for (sub in mbSubs) {
+                    val localUrl = if (isPremium) {
+                        val cached = com.example.data.subtitles.SubtitleRepository.downloadUrlToLocalSubtitleFile(
+                            context = appCtx,
+                            cacheKey = "mb_${targetAnimeId}_${episode.id}_${sub.name}",
+                            url = sub.url,
+                            lang = sub.name
+                        )
+                        cached?.toURI()?.toString() ?: sub.url
+                    } else {
+                        sub.url
+                    }
+                    tracksToAttach += PlayerManager.ExternalSubtitleTrack(
+                        name = sub.name,
+                        url = localUrl,
+                        language = sub.name
+                    )
+                }
+            }
+
+            if (isPremium) {
+                val titleName = animeEntry.value?.preferredTitle.orEmpty()
+                val libSubs = runCatching {
+                    com.example.data.subtitles.SubtitleRepository.loadEpisodeSubtitles(
+                        context = appCtx,
+                        titleId = targetAnimeId,
+                        titleName = titleName,
+                        episodeId = episode.id,
+                        episodeNumber = episode.episodeNumber,
+                        language = "all"
+                    )
+                }.getOrDefault(emptyList())
+
+                for (item in libSubs.take(6)) {
+                    val cached = com.example.data.subtitles.SubtitleRepository.downloadToLocalSubtitleFile(appCtx, item)
+                    if (cached != null) {
+                        val badge = if (item.isPremiumOnly) "ProphecyVerse AI" else "External"
+                        tracksToAttach += PlayerManager.ExternalSubtitleTrack(
+                            name = "${item.languageName} ($badge)",
+                            url = cached.toURI().toString(),
+                            language = item.language
+                        )
+                    }
+                }
+            }
+
+            if (tracksToAttach.isNotEmpty() && requestGeneration == playbackGeneration) {
+                val autoHint = if (isPremium) "en" else null
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (requestGeneration == playbackGeneration) {
+                        playerManager.attachExternalSubtitles(
+                            tracks = tracksToAttach,
+                            autoSelectHint = autoHint,
+                            forceSelect = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun attachAndSelectSubtitle(
+        name: String,
+        url: String,
+        lang: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val appCtx = getApplication<android.app.Application>()
+            val epId = _currentEpisode.value?.id.orEmpty().ifBlank { "ep" }
+            val localFile = com.example.data.subtitles.SubtitleRepository.downloadUrlToLocalSubtitleFile(
+                context = appCtx,
+                cacheKey = "sel_${animeId}_${epId}_${name.hashCode()}",
+                url = url,
+                lang = lang
+            )
+            if (localFile == null && !url.startsWith("http")) {
+                onResult(false, "Unable to load subtitle file.")
+                return@launch
+            }
+            val effectiveUrl = localFile?.toURI()?.toString() ?: url
+            val track = PlayerManager.ExternalSubtitleTrack(
+                name = name,
+                url = effectiveUrl,
+                language = lang
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                playerManager.attachExternalSubtitles(
+                    tracks = listOf(track),
+                    autoSelectHint = name,
+                    forceSelect = true
+                )
+            }
+            onResult(true, "Subtitle active: $name")
+        }
+    }
+
     fun startDownload(preferredQuality: String? = null, preferredLanguage: String? = null) {
         val ep = _currentEpisode.value ?: return
         val anime = animeEntry.value ?: return
@@ -1911,6 +2028,42 @@ class PlayerViewModel(
         val downloadableSourceId = _activeSource.value
             ?.takeUnless { it.downloadable == false || activeDirectData?.urlType?.lowercase() in setOf("hls", "dash", "m3u8", "mpd") }
             ?.id
+        val subsToSave = _externalSubtitles.value.mapNotNull { sub ->
+            val u = sub.url.trim()
+            if (u.isBlank()) null else (sub.name to u)
+        }.toMutableList()
+        if (subsToSave.isNotEmpty()) {
+            downloadManager.registerEpisodeSubtitles(ep.id, subsToSave)
+        }
+        if (canHd) {
+            viewModelScope.launch {
+                val appCtx = getApplication<android.app.Application>()
+                val libSubs = runCatching {
+                    com.example.data.subtitles.SubtitleRepository.loadEpisodeSubtitles(
+                        context = appCtx,
+                        titleId = animeId,
+                        titleName = anime.preferredTitle,
+                        episodeId = ep.id,
+                        episodeNumber = ep.episodeNumber,
+                        language = "all"
+                    )
+                }.getOrDefault(emptyList())
+                if (libSubs.isNotEmpty()) {
+                    val extra = libSubs.mapNotNull { item ->
+                        val u = if (!item.isPremiumOnly && !item.externalUrl.isNullOrBlank()) {
+                            item.externalUrl
+                        } else {
+                            val path = item.contentUrl.let { if (it.startsWith("http")) it else "${com.example.data.cloudflare.CloudflareApiClient.BASE_URL}$it" }
+                            "$path?format=srt"
+                        }
+                        if (u.isBlank()) null else (item.language to u)
+                    }
+                    if (extra.isNotEmpty()) {
+                        downloadManager.registerEpisodeSubtitles(ep.id, (subsToSave + extra).distinctBy { it.second })
+                    }
+                }
+            }
+        }
         downloadManager.startOrResumeDownload(
             animeId = animeId,
             episodeId = ep.id,

@@ -1,5 +1,10 @@
 package com.example.data.download
 
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -8,17 +13,34 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.net.URI
+import java.nio.ByteBuffer
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Downloads authorized non-DRM HLS (.m3u8) and DASH (.mpd) streams into a single playable file,
- * preserving HTTP headers, reporting segment-level progress, and supporting cancellation/pause.
+ * Downloads authorized non-DRM HLS (.m3u8) and DASH (.mpd) streams into a single playable MP4 file,
+ * resolving both video and demuxed audio tracks, remuxing with MediaExtractor/MediaMuxer to preserve
+ * original PTS timestamps and A/V sync, and supporting cancellation/pause/resume.
  */
 object StreamingSegmentDownloader {
 
+    private const val TAG = "SegmentDownloader"
+
     class UnsupportedDrmException(message: String) : IOException(message)
+
+    data class TrackInspection(
+        val hasVideo: Boolean,
+        val hasAudio: Boolean,
+        val videoMime: String?,
+        val audioMime: String?
+    )
+
+    private data class SegmentStream(
+        val segments: List<String>,
+        val aesKey: ByteArray? = null,
+        val aesIv: ByteArray? = null
+    )
 
     suspend fun downloadManifest(
         okHttpClient: OkHttpClient,
@@ -32,96 +54,120 @@ object StreamingSegmentDownloader {
     ): Long = withContext(Dispatchers.IO) {
         val initialBody = fetchText(okHttpClient, manifestUrl, headers)
         val trimmed = initialBody.trimStart()
-        val isDash = trimmed.startsWith("<") && (trimmed.contains("<MPD", ignoreCase = true) || manifestUrl.substringBefore('?').lowercase().endsWith(".mpd"))
+        val isDash = trimmed.startsWith("<") && (
+            trimmed.contains("<MPD", ignoreCase = true) ||
+                manifestUrl.substringBefore('?').lowercase().endsWith(".mpd")
+            )
 
-        val segmentUrls: List<String>
-        var aesKeyBytes: ByteArray? = null
-        var aesIvBytes: ByteArray? = null
+        val videoStream: SegmentStream
+        val audioStream: SegmentStream?
 
         if (isDash) {
             if (trimmed.contains("<ContentProtection", ignoreCase = true)) {
                 throw UnsupportedDrmException("DRM-protected streams cannot be downloaded")
             }
-            segmentUrls = parseDashSegments(manifestUrl, trimmed)
+            val dash = parseDashStreams(manifestUrl, trimmed)
+            videoStream = SegmentStream(dash.first)
+            audioStream = dash.second.takeIf { it.isNotEmpty() }?.let { SegmentStream(it) }
         } else {
-            val (resolvedPlaylistUrl, playlistText) = resolveHlsMediaPlaylist(
+            val resolved = resolveHlsStreams(
                 okHttpClient,
                 manifestUrl,
                 trimmed,
                 headers,
                 preferredQuality
             )
-            val parsed = parseHlsPlaylist(resolvedPlaylistUrl, playlistText, okHttpClient, headers)
-            segmentUrls = parsed.segments
-            aesKeyBytes = parsed.aesKey
-            aesIvBytes = parsed.aesIv
+            val vParsed = parseHlsPlaylist(resolved.videoPlaylistUrl, resolved.videoPlaylistBody, okHttpClient, headers)
+            videoStream = SegmentStream(vParsed.segments, vParsed.aesKey, vParsed.aesIv)
+            audioStream = if (!resolved.audioPlaylistUrl.isNullOrBlank() && !resolved.audioPlaylistBody.isNullOrBlank()) {
+                val aParsed = parseHlsPlaylist(resolved.audioPlaylistUrl, resolved.audioPlaylistBody, okHttpClient, headers)
+                aParsed.segments.takeIf { it.isNotEmpty() }?.let {
+                    SegmentStream(it, aParsed.aesKey, aParsed.aesIv)
+                }
+            } else {
+                null
+            }
         }
 
-        if (segmentUrls.isEmpty()) {
+        if (videoStream.segments.isEmpty()) {
             throw IOException("No downloadable media segments found in stream")
         }
 
-        val totalSegments = segmentUrls.size
-        val metaFile = File("${tempFile.absolutePath}.segmeta")
-        var startIndex = 0
-        var downloadedBytes = 0L
-
-        if (tempFile.exists() && metaFile.exists()) {
-            val parts = runCatching { metaFile.readText().trim().split(":") }.getOrNull()
-            if (parts != null && parts.size == 2) {
-                val savedIdx = parts[0].toIntOrNull() ?: 0
-                val savedBytes = parts[1].toLongOrNull() ?: 0L
-                if (savedIdx in 1 until totalSegments && tempFile.length() == savedBytes) {
-                    startIndex = savedIdx
-                    downloadedBytes = savedBytes
-                }
-            }
-        }
-
-        if (startIndex == 0 && tempFile.exists()) {
-            tempFile.delete()
-        }
         tempFile.parentFile?.mkdirs()
+        val videoTmp = if (audioStream != null) File("${tempFile.absolutePath}.vid") else tempFile
+        val audioTmp = if (audioStream != null) File("${tempFile.absolutePath}.aud") else null
 
-        FileOutputStream(tempFile, startIndex > 0).use { out ->
-            var lastSpeedAt = System.currentTimeMillis()
-            var bytesSinceSpeed = 0L
-            var currentSpeed = 0L
+        val totalSegments = videoStream.segments.size + (audioStream?.segments?.size ?: 0)
+        var cumulativeBytes = 0L
 
-            for (idx in startIndex until totalSegments) {
-                if (isCancelledOrPaused()) {
-                    metaFile.writeText("$idx:$downloadedBytes")
-                    return@withContext downloadedBytes
-                }
-
-                val segUrl = segmentUrls[idx]
-                val segBytes = fetchBytes(okHttpClient, segUrl, headers)
-                val finalBytes = if (aesKeyBytes != null) {
-                    decryptAes128(segBytes, aesKeyBytes, aesIvBytes ?: indexToIv(idx))
-                } else {
-                    segBytes
-                }
-                out.write(finalBytes)
-                downloadedBytes += finalBytes.size
-                bytesSinceSpeed += finalBytes.size
-
-                val now = System.currentTimeMillis()
-                if (now - lastSpeedAt >= 1000L) {
-                    currentSpeed = (bytesSinceSpeed * 1000L) / (now - lastSpeedAt).coerceAtLeast(1L)
-                    bytesSinceSpeed = 0L
-                    lastSpeedAt = now
-                }
-                val avgSegSize = (downloadedBytes / (idx + 1).coerceAtLeast(1)).coerceAtLeast(64L * 1024L)
-                val estimatedTotal = (avgSegSize * totalSegments).coerceAtLeast(downloadedBytes)
-                onProgress(downloadedBytes, estimatedTotal, currentSpeed)
+        val videoDone = downloadSegmentStream(
+            okHttpClient = okHttpClient,
+            stream = videoStream,
+            headers = headers,
+            outFile = videoTmp,
+            totalSegmentsOverall = totalSegments,
+            baseSegmentsDone = 0,
+            baseBytesDone = 0L,
+            isCancelledOrPaused = isCancelledOrPaused,
+            onProgress = { dl, est, spd ->
+                cumulativeBytes = dl
+                onProgress(dl, est, spd)
             }
-            out.flush()
+        )
+        if (isCancelledOrPaused()) {
+            return@withContext cumulativeBytes
         }
 
-        metaFile.delete()
+        if (audioStream != null && audioTmp != null) {
+            downloadSegmentStream(
+                okHttpClient = okHttpClient,
+                stream = audioStream,
+                headers = headers,
+                outFile = audioTmp,
+                totalSegmentsOverall = totalSegments,
+                baseSegmentsDone = videoStream.segments.size,
+                baseBytesDone = videoDone,
+                isCancelledOrPaused = isCancelledOrPaused,
+                onProgress = { dl, est, spd ->
+                    onProgress(dl, est, spd)
+                }
+            )
+            if (isCancelledOrPaused()) {
+                return@withContext videoDone + audioTmp.length()
+            }
+
+            // Mux separate video + audio into tempFile preserving original PTS timestamps
+            val muxedOk = muxStreamsToMp4(videoTmp, audioTmp, tempFile)
+            if (!muxedOk) {
+                throw IOException("Failed to mux downloaded audio and video tracks into MP4")
+            }
+            videoTmp.delete()
+            File("${videoTmp.absolutePath}.segmeta").delete()
+            audioTmp.delete()
+            File("${audioTmp.absolutePath}.segmeta").delete()
+        } else {
+            // Normalize single muxed stream (e.g. .ts or fragmented .mp4) into clean MP4 when supported
+            val remuxedTmp = File("${tempFile.absolutePath}.mux")
+            if (muxStreamsToMp4(tempFile, null, remuxedTmp) && remuxedTmp.length() > 0L) {
+                tempFile.delete()
+                if (!remuxedTmp.renameTo(tempFile)) {
+                    remuxedTmp.copyTo(tempFile, overwrite = true)
+                    remuxedTmp.delete()
+                }
+            } else {
+                remuxedTmp.delete()
+            }
+        }
+
         if (!tempFile.exists() || tempFile.length() <= 0L) {
             throw IOException("Downloaded stream file is empty")
         }
+
+        val tracks = inspectTracks(tempFile)
+        if (audioStream != null && !tracks.hasAudio) {
+            throw IOException("Downloaded file is missing expected audio track")
+        }
+
         if (finalFile.exists()) finalFile.delete()
         if (!tempFile.renameTo(finalFile)) {
             tempFile.copyTo(finalFile, overwrite = true)
@@ -130,22 +176,246 @@ object StreamingSegmentDownloader {
         finalFile.length()
     }
 
+    private suspend fun downloadSegmentStream(
+        okHttpClient: OkHttpClient,
+        stream: SegmentStream,
+        headers: List<List<String>>,
+        outFile: File,
+        totalSegmentsOverall: Int,
+        baseSegmentsDone: Int,
+        baseBytesDone: Long,
+        isCancelledOrPaused: () -> Boolean,
+        onProgress: suspend (downloadedBytes: Long, estimatedTotalBytes: Long, speedBps: Long) -> Unit
+    ): Long {
+        val totalSegments = stream.segments.size
+        val metaFile = File("${outFile.absolutePath}.segmeta")
+        var startIndex = 0
+        var streamBytes = 0L
+
+        if (outFile.exists() && metaFile.exists()) {
+            val parts = runCatching { metaFile.readText().trim().split(":") }.getOrNull()
+            if (parts != null && parts.size == 2) {
+                val savedIdx = parts[0].toIntOrNull() ?: 0
+                val savedBytes = parts[1].toLongOrNull() ?: 0L
+                if (savedIdx in 1 until totalSegments && outFile.length() == savedBytes) {
+                    startIndex = savedIdx
+                    streamBytes = savedBytes
+                }
+            }
+        }
+
+        if (startIndex == 0 && outFile.exists()) {
+            outFile.delete()
+        }
+        outFile.parentFile?.mkdirs()
+
+        FileOutputStream(outFile, startIndex > 0).use { out ->
+            var lastSpeedAt = System.currentTimeMillis()
+            var bytesSinceSpeed = 0L
+            var currentSpeed = 0L
+
+            for (idx in startIndex until totalSegments) {
+                if (isCancelledOrPaused()) {
+                    metaFile.writeText("$idx:$streamBytes")
+                    return baseBytesDone + streamBytes
+                }
+
+                val segUrl = stream.segments[idx]
+                val segBytes = fetchBytes(okHttpClient, segUrl, headers)
+                val finalBytes = if (stream.aesKey != null) {
+                    decryptAes128(segBytes, stream.aesKey, stream.aesIv ?: indexToIv(idx))
+                } else {
+                    segBytes
+                }
+                out.write(finalBytes)
+                streamBytes += finalBytes.size
+                bytesSinceSpeed += finalBytes.size
+
+                val now = System.currentTimeMillis()
+                if (now - lastSpeedAt >= 1000L) {
+                    currentSpeed = (bytesSinceSpeed * 1000L) / (now - lastSpeedAt).coerceAtLeast(1L)
+                    bytesSinceSpeed = 0L
+                    lastSpeedAt = now
+                }
+                val doneSegs = (baseSegmentsDone + idx + 1).coerceAtLeast(1)
+                val totalBytesSoFar = baseBytesDone + streamBytes
+                val avgSegSize = (totalBytesSoFar / doneSegs).coerceAtLeast(64L * 1024L)
+                val estimatedTotal = (avgSegSize * totalSegmentsOverall).coerceAtLeast(totalBytesSoFar)
+                onProgress(totalBytesSoFar, estimatedTotal, currentSpeed)
+            }
+            out.flush()
+        }
+        metaFile.delete()
+        return streamBytes
+    }
+
+    /**
+     * Remuxes video + optional demuxed audio into an MP4 container using MediaExtractor + MediaMuxer,
+     * preserving original sample presentationTimeUs and codec initialization data (no artificial delay).
+     */
+    fun muxStreamsToMp4(videoSource: File, audioSource: File?, outputMp4: File): Boolean {
+        var videoExtractor: MediaExtractor? = null
+        var audioExtractor: MediaExtractor? = null
+        var muxer: MediaMuxer? = null
+        return try {
+            videoExtractor = MediaExtractor().apply { setDataSource(videoSource.absolutePath) }
+            val vTrackIdx = findTrackIndex(videoExtractor, "video/")
+            val embeddedAudioIdx = if (audioSource == null) findTrackIndex(videoExtractor, "audio/") else -1
+            if (vTrackIdx < 0 && embeddedAudioIdx < 0) return false
+
+            var aTrackIdx = -1
+            if (audioSource != null && audioSource.exists() && audioSource.length() > 0L) {
+                audioExtractor = MediaExtractor().apply { setDataSource(audioSource.absolutePath) }
+                aTrackIdx = findTrackIndex(audioExtractor, "audio/")
+                if (aTrackIdx < 0) return false
+            }
+
+            if (outputMp4.exists()) outputMp4.delete()
+            muxer = MediaMuxer(outputMp4.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
+            var muxVideoTrack = -1
+            var muxAudioTrack = -1
+
+            if (vTrackIdx >= 0) {
+                videoExtractor.selectTrack(vTrackIdx)
+                muxVideoTrack = muxer.addTrack(videoExtractor.getTrackFormat(vTrackIdx))
+            }
+            if (embeddedAudioIdx >= 0) {
+                videoExtractor.selectTrack(embeddedAudioIdx)
+                muxAudioTrack = muxer.addTrack(videoExtractor.getTrackFormat(embeddedAudioIdx))
+            } else if (audioExtractor != null && aTrackIdx >= 0) {
+                audioExtractor.selectTrack(aTrackIdx)
+                muxAudioTrack = muxer.addTrack(audioExtractor.getTrackFormat(aTrackIdx))
+            }
+
+            if (muxVideoTrack < 0 && muxAudioTrack < 0) return false
+
+            muxer.start()
+            val buffer = ByteBuffer.allocate(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+
+            // Write interleaved samples from videoExtractor (preserving original PTS)
+            if (vTrackIdx >= 0 || embeddedAudioIdx >= 0) {
+                while (true) {
+                    val sampleTrack = videoExtractor.sampleTrackIndex
+                    if (sampleTrack < 0) break
+                    val size = videoExtractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = videoExtractor.sampleTime.coerceAtLeast(0L)
+                    info.flags = videoExtractor.sampleFlags
+                    val targetTrack = when (sampleTrack) {
+                        vTrackIdx -> muxVideoTrack
+                        embeddedAudioIdx -> muxAudioTrack
+                        else -> -1
+                    }
+                    if (targetTrack >= 0) {
+                        muxer.writeSampleData(targetTrack, buffer, info)
+                    }
+                    videoExtractor.advance()
+                }
+            }
+
+            // Write audio samples from demuxed audioExtractor (preserving original PTS)
+            if (audioExtractor != null && muxAudioTrack >= 0) {
+                while (true) {
+                    val size = audioExtractor.readSampleData(buffer, 0)
+                    if (size < 0) break
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = audioExtractor.sampleTime.coerceAtLeast(0L)
+                    info.flags = audioExtractor.sampleFlags
+                    muxer.writeSampleData(muxAudioTrack, buffer, info)
+                    audioExtractor.advance()
+                }
+            }
+
+            muxer.stop()
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "MediaMuxer remux failed: ${e.message}")
+            false
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { videoExtractor?.release() }
+            runCatching { audioExtractor?.release() }
+        }
+    }
+
+    fun inspectTracks(file: File): TrackInspection {
+        if (!file.exists() || file.length() <= 0L) {
+            return TrackInspection(hasVideo = false, hasAudio = false, videoMime = null, audioMime = null)
+        }
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            var vMime: String? = null
+            var aMime: String? = null
+            for (i in 0 until extractor.trackCount) {
+                val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+                if (mime.startsWith("video/") && vMime == null) vMime = mime
+                if (mime.startsWith("audio/") && aMime == null) aMime = mime
+            }
+            TrackInspection(
+                hasVideo = vMime != null,
+                hasAudio = aMime != null,
+                videoMime = vMime,
+                audioMime = aMime
+            )
+        } catch (_: Exception) {
+            TrackInspection(hasVideo = false, hasAudio = false, videoMime = null, audioMime = null)
+        } finally {
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun findTrackIndex(extractor: MediaExtractor, mimePrefix: String): Int {
+        for (i in 0 until extractor.trackCount) {
+            val mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME).orEmpty()
+            if (mime.startsWith(mimePrefix)) return i
+        }
+        return -1
+    }
+
+    private data class ResolvedHlsStreams(
+        val videoPlaylistUrl: String,
+        val videoPlaylistBody: String,
+        val audioPlaylistUrl: String?,
+        val audioPlaylistBody: String?
+    )
+
     private data class ParsedHls(
         val segments: List<String>,
         val aesKey: ByteArray?,
         val aesIv: ByteArray?
     )
 
-    private fun resolveHlsMediaPlaylist(
+    private fun resolveHlsStreams(
         client: OkHttpClient,
         baseUrl: String,
         body: String,
         headers: List<List<String>>,
         preferredQuality: String?
-    ): Pair<String, String> {
-        if (!body.contains("#EXT-X-STREAM-INF")) return baseUrl to body
+    ): ResolvedHlsStreams {
+        if (!body.contains("#EXT-X-STREAM-INF")) {
+            return ResolvedHlsStreams(baseUrl, body, null, null)
+        }
 
         val lines = body.lines()
+        val audioRenditions = mutableListOf<Triple<String, Boolean, String>>() // groupId, isDefault, uri
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO", ignoreCase = true)) {
+                val groupId = Regex("GROUP-ID=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1).orEmpty()
+                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1).orEmpty()
+                val isDefault = line.contains("DEFAULT=YES", ignoreCase = true)
+                if (uri.isNotBlank()) {
+                    audioRenditions += Triple(groupId, isDefault, resolveUrl(baseUrl, uri))
+                }
+            }
+        }
+
         val variants = mutableListOf<Triple<Int, String, String>>()
         val targetHeight = preferredQuality?.let { Regex("(\\d{3,4})").find(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
 
@@ -161,17 +431,28 @@ object StreamingSegmentDownloader {
                 }
             }
         }
-        val chosen = if (targetHeight != null) {
+        val chosenVariant = if (targetHeight != null) {
             variants.minByOrNull { (_, info, _) ->
                 val h = Regex("RESOLUTION=\\d+x(\\d+)").find(info)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 720
                 kotlin.math.abs(h - targetHeight)
-            }?.third
+            }
         } else {
-            variants.maxByOrNull { it.first }?.third
-        } ?: return baseUrl to body
+            variants.maxByOrNull { it.first }
+        } ?: return ResolvedHlsStreams(baseUrl, body, null, null)
 
-        val mediaText = fetchText(client, chosen, headers)
-        return chosen to mediaText
+        val chosenVideoUrl = chosenVariant.third
+        val videoText = fetchText(client, chosenVideoUrl, headers)
+
+        val audioGroup = Regex("AUDIO=\"([^\"]+)\"").find(chosenVariant.second)?.groupValues?.getOrNull(1)
+        val chosenAudioUrl = when {
+            !audioGroup.isNullOrBlank() ->
+                audioRenditions.firstOrNull { it.first == audioGroup && it.second }?.third
+                    ?: audioRenditions.firstOrNull { it.first == audioGroup }?.third
+            else -> audioRenditions.firstOrNull { it.second }?.third ?: audioRenditions.firstOrNull()?.third
+        }
+        val audioText = chosenAudioUrl?.let { runCatching { fetchText(client, it, headers) }.getOrNull() }
+
+        return ResolvedHlsStreams(chosenVideoUrl, videoText, chosenAudioUrl, audioText)
     }
 
     private fun parseHlsPlaylist(
@@ -217,50 +498,94 @@ object StreamingSegmentDownloader {
         return ParsedHls(segments, aesKey, aesIv)
     }
 
-    private fun parseDashSegments(mpdUrl: String, xml: String): List<String> {
-        val result = mutableListOf<String>()
-        val repMatches = Regex("<Representation([^>]*)>", RegexOption.IGNORE_CASE).findAll(xml).toList()
-        val videoRep = repMatches.firstOrNull { m ->
-            val attrs = m.groupValues[1]
-            attrs.contains("video", ignoreCase = true) || attrs.contains("hev", ignoreCase = true) || attrs.contains("avc", ignoreCase = true)
-        } ?: repMatches.firstOrNull()
-        val repId = videoRep?.let {
-            Regex("\\bid=\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(it.groupValues[1])?.groupValues?.getOrNull(1)?.trim()
-        }.orEmpty()
-        val baseUrl = Regex("<BaseURL>([^<]+)</BaseURL>", RegexOption.IGNORE_CASE)
+    /**
+     * Parses DASH MPD into (videoSegments, audioSegments) so both AdaptationSets are downloaded and muxed.
+     */
+    fun parseDashStreams(mpdUrl: String, xml: String): Pair<List<String>, List<String>> {
+        val mpdDurSec = parseIso8601DurationSeconds(
+            Regex("mediaPresentationDuration=\"([^\"]+)\"").find(xml)?.groupValues?.getOrNull(1)
+        )
+        val topBaseUrl = Regex("<BaseURL>([^<]+)</BaseURL>", RegexOption.IGNORE_CASE)
             .find(xml)?.groupValues?.getOrNull(1)?.trim()
-        if (!baseUrl.isNullOrBlank() && !xml.contains("<SegmentTemplate", ignoreCase = true)) {
-            result += resolveUrl(mpdUrl, baseUrl)
+
+        val adaptationBlocks = Regex("<AdaptationSet([^>]*)>([\\s\\S]*?)</AdaptationSet>", RegexOption.IGNORE_CASE)
+            .findAll(xml)
+            .toList()
+
+        if (adaptationBlocks.isEmpty()) {
+            // Fallback for MPDs without explicit AdaptationSet wrappers
+            return parseDashBlockSegments(mpdUrl, xml, "", topBaseUrl, mpdDurSec) to emptyList()
+        }
+
+        var videoSegs: List<String> = emptyList()
+        var audioSegs: List<String> = emptyList()
+
+        for (block in adaptationBlocks) {
+            val asAttrs = block.groupValues[1]
+            val asBody = block.groupValues[2]
+            val combined = "$asAttrs $asBody"
+            val isAudio = asAttrs.contains("mimeType=\"audio", ignoreCase = true) ||
+                asAttrs.contains("contentType=\"audio", ignoreCase = true) ||
+                asBody.contains("mimeType=\"audio", ignoreCase = true) ||
+                Regex("codecs=\"[^\"]*(mp4a|ac-3|ec-3|opus|vorbis)", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+            val isVideo = asAttrs.contains("mimeType=\"video", ignoreCase = true) ||
+                asAttrs.contains("contentType=\"video", ignoreCase = true) ||
+                asBody.contains("mimeType=\"video", ignoreCase = true) ||
+                Regex("codecs=\"[^\"]*(avc|hev|hvc|vp9|av01)", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+
+            if (isAudio && audioSegs.isEmpty()) {
+                audioSegs = parseDashBlockSegments(mpdUrl, asBody, asAttrs, topBaseUrl, mpdDurSec)
+            } else if ((isVideo || !isAudio) && videoSegs.isEmpty()) {
+                videoSegs = parseDashBlockSegments(mpdUrl, asBody, asAttrs, topBaseUrl, mpdDurSec)
+            }
+        }
+
+        return videoSegs to audioSegs
+    }
+
+    private fun parseDashBlockSegments(
+        mpdUrl: String,
+        blockXml: String,
+        parentAttrs: String,
+        topBaseUrl: String?,
+        mpdDurSec: Double?
+    ): List<String> {
+        val result = mutableListOf<String>()
+        val repMatches = Regex("<Representation([^>]*)>", RegexOption.IGNORE_CASE).findAll(blockXml).toList()
+        val chosenRep = repMatches.firstOrNull()
+        val repAttrs = chosenRep?.groupValues?.getOrNull(1).orEmpty()
+        val repId = Regex("\\bid=\"([^\"]+)\"", RegexOption.IGNORE_CASE)
+            .find(repAttrs)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        val localBase = Regex("<BaseURL>([^<]+)</BaseURL>", RegexOption.IGNORE_CASE)
+            .find(blockXml)?.groupValues?.getOrNull(1)?.trim() ?: topBaseUrl
+        val effectiveBase = if (!localBase.isNullOrBlank()) resolveUrl(mpdUrl, localBase) else mpdUrl
+
+        if (!localBase.isNullOrBlank() && !blockXml.contains("<SegmentTemplate", ignoreCase = true)) {
+            result += effectiveBase
             return result
         }
 
-        val tplMatch = Regex("<SegmentTemplate([^>]*)>", RegexOption.IGNORE_CASE).find(xml)
+        val tplMatch = Regex("<SegmentTemplate([^>]*)>", RegexOption.IGNORE_CASE).find(blockXml)
         if (tplMatch != null) {
-            val attrs = tplMatch.groupValues[1]
+            val attrs = "${parentAttrs} ${tplMatch.groupValues[1]}"
             val init = Regex("initialization=\"([^\"]+)\"").find(attrs)?.groupValues?.getOrNull(1)
             val media = Regex("media=\"([^\"]+)\"").find(attrs)?.groupValues?.getOrNull(1)
             val startNumber = Regex("startNumber=\"(\\d+)\"").find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
             val timescale = Regex("timescale=\"(\\d+)\"").find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: 1.0
             val segDuration = Regex("duration=\"(\\d+)\"").find(attrs)?.groupValues?.getOrNull(1)?.toDoubleOrNull()
-            val effectiveBase = if (!baseUrl.isNullOrBlank()) resolveUrl(mpdUrl, baseUrl) else mpdUrl
+
             if (!init.isNullOrBlank()) {
                 val initPath = init.replace("\$RepresentationID\$", repId)
                 result += resolveUrl(effectiveBase, initPath)
             }
             if (!media.isNullOrBlank()) {
-                val timelineMatches = Regex("<S[^>]*r=\"?(\\d+)\"?[^>]*/>").findAll(xml).toList()
-                val sTagCount = Regex("<S\\b", RegexOption.IGNORE_CASE).findAll(xml).count()
+                val timelineMatches = Regex("<S[^>]*r=\"?(\\d+)\"?[^>]*/>").findAll(blockXml).toList()
+                val sTagCount = Regex("<S\\b", RegexOption.IGNORE_CASE).findAll(blockXml).count()
                 val totalCount = when {
                     timelineMatches.isNotEmpty() -> timelineMatches.sumOf { (it.groupValues[1].toIntOrNull() ?: 0) + 1 }
                     sTagCount > 0 -> sTagCount
-                    segDuration != null && segDuration > 0.0 -> {
-                        val mpdDurSec = parseIso8601DurationSeconds(
-                            Regex("mediaPresentationDuration=\"([^\"]+)\"").find(xml)?.groupValues?.getOrNull(1)
-                        )
-                        if (mpdDurSec != null && mpdDurSec > 0.0) {
-                            kotlin.math.ceil(mpdDurSec / (segDuration / timescale)).toInt().coerceIn(1, 5000)
-                        } else 1
-                    }
+                    segDuration != null && segDuration > 0.0 && mpdDurSec != null && mpdDurSec > 0.0 ->
+                        kotlin.math.ceil(mpdDurSec / (segDuration / timescale)).toInt().coerceIn(1, 5000)
                     else -> 1
                 }
                 val numFmtRegex = Regex("\\\$Number(?:%0(\\d+)d)?\\\$")

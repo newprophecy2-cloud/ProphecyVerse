@@ -4,6 +4,10 @@ sealed class Screen(val route: String, val title: String) {
     data object Home : Screen("home", "Discover")
     data object Originals : Screen("originals", "Originals")
     data object MusicSports : Screen("music_sports", "Music & Sports")
+    data object Partners : Screen("partners", "Partners")
+    data object PartnerProfile : Screen("partner_profile/{partnerId}", "Partner Profile") {
+        fun createRoute(partnerId: String): String = "partner_profile/${android.net.Uri.encode(partnerId)}"
+    }
     data object Search : Screen("search", "Search")
     data object Library : Screen("library", "Library")
     data object History : Screen("history", "History")

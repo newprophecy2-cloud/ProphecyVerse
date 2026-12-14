@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Handshake
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
@@ -43,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -632,6 +634,22 @@ fun MainAppNav(
                 )
             }
 
+            composable(Screen.Partners.route) {
+                com.example.ui.screens.PartnersScreen(
+                    onOpenPartner = { partnerId ->
+                        navController.navigate(Screen.PartnerProfile.createRoute(partnerId))
+                    }
+                )
+            }
+
+            composable(Screen.PartnerProfile.route) { backStackEntry ->
+                val partnerId = backStackEntry.arguments?.getString("partnerId") ?: ""
+                com.example.ui.screens.PartnerProfileScreen(
+                    partnerId = partnerId,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
             composable(Screen.Search.route) {
                 val searchViewModel: SearchViewModel = viewModel()
                 SearchScreen(
@@ -718,6 +736,11 @@ fun MainAppNav(
                     onNavigateToPvWallet = { navController.navigate(Screen.PvWallet.route) },
                     onNavigateToRedeemCenter = { navController.navigate(Screen.RedeemCenter.route) },
                     onNavigateToRedeemStore = { navController.navigate(Screen.RedeemStore.route) },
+                    onNavigateToPartners = {
+                        navController.navigate(Screen.Partners.route) {
+                            launchSingleTop = true
+                        }
+                    },
                     onNavigateToDeviceManagement = { navController.navigate(Screen.DeviceManagement.route) },
                     onNavigateToNpVipGallery = { navController.navigate(Screen.NpVipGallery.route) },
                     onPlayHistoryItem = { aId, eId ->
@@ -855,6 +878,27 @@ fun MainAppNav(
             onAction = { url -> noticeManager.openNoticeAction(url, context) }
         )
 
+        val collabState by com.example.data.collab.PartnersCollabRepository.collabConfig.collectAsState()
+        var showCollabPopup by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            com.example.data.collab.PartnersCollabRepository.refreshCollabConfig()
+        }
+        LaunchedEffect(collabState.popup.updatedAtMs, collabState.popup.isEnabled, isInPipMode, isPlayerOrDetail) {
+            if (!isInPipMode && !isPlayerOrDetail &&
+                com.example.data.collab.PartnersCollabRepository.shouldShowPopup(context, collabState.popup)
+            ) {
+                showCollabPopup = true
+                com.example.data.collab.PartnersCollabRepository.markPopupShown(context, collabState.popup)
+            }
+        }
+
+        if (showCollabPopup && !isInPipMode && !isPlayerOrDetail) {
+            com.example.ui.components.CollabPopupDialog(
+                popup = collabState.popup,
+                onDismiss = { showCollabPopup = false }
+            )
+        }
+
         if (showOptionalUpdate) {
             val nonNullOptional = optionalUpdate!!
             com.example.ui.screens.ForceUpdateScreen(
@@ -874,7 +918,7 @@ fun BottomNavBar(
         NavigationItem(Screen.Home.route, "Home", Icons.Default.Explore),
         NavigationItem(Screen.Originals.route, "Originals", Icons.Default.Movie),
         NavigationItem(Screen.MusicSports.route, "Music & Sports", Icons.Default.MusicNote),
-        NavigationItem(Screen.Search.route, "Search", Icons.Default.Search),
+        NavigationItem(Screen.Partners.route, "Partners", Icons.Default.Handshake),
         NavigationItem(Screen.Downloads.route, "Downloads", Icons.Default.Download),
         NavigationItem(Screen.History.route, "History", Icons.Default.History),
         NavigationItem(Screen.Profile.route, "Me", Icons.Default.Person)

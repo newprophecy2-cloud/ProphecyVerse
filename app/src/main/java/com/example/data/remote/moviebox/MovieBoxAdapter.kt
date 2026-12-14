@@ -644,7 +644,7 @@ object MovieBoxAdapter {
                                 directFile = !isManifest
                             )
                         ),
-                        resourceId = if (isManifest) null else streamId
+                        resourceId = streamId
                     )
                 )
             }

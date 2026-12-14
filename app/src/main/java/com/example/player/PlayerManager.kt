@@ -98,6 +98,9 @@ class PlayerManager(
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
 
+    private val _audioDelayMs = MutableStateFlow(0L)
+    val audioDelayMs: StateFlow<Long> = _audioDelayMs.asStateFlow()
+
     private val _resizeMode = MutableStateFlow(AspectRatioFrameLayout.RESIZE_MODE_FIT)
     val resizeMode: StateFlow<Int> = _resizeMode.asStateFlow()
 
@@ -151,6 +154,11 @@ class PlayerManager(
     private var onPlaybackFailedCallback: (() -> Unit)? = null
     private var onFailureSignalCallback: ((PlaybackFailureReason) -> Unit)? = null
     private var lastWorkingTrackSelectionParams: androidx.media3.common.TrackSelectionParameters? = null
+    private var currentMediaSourceFactory: DefaultMediaSourceFactory? = null
+    private var currentPlaybackUrl: String? = null
+    private var currentInferredMimeType: String? = null
+    private val currentExternalSubtitles = mutableListOf<ExternalSubtitleTrack>()
+    private var pendingAutoSelectSubtitle: String? = null
     var onPlaybackEndedCallback: (() -> Unit)? = null
 
     private val _healthState = MutableStateFlow(PlaybackHealthState.IDLE)
@@ -242,6 +250,11 @@ class PlayerManager(
         onPlaybackFailedCallback = null
         onFailureSignalCallback = null
         lastWorkingTrackSelectionParams = null
+        currentMediaSourceFactory = null
+        currentPlaybackUrl = null
+        currentInferredMimeType = null
+        currentExternalSubtitles.clear()
+        pendingAutoSelectSubtitle = null
         hasUnsupportedTrackError = false
         if (resetRetryBudget) {
             activeLogicalSessionKey = null
@@ -488,37 +501,13 @@ class PlayerManager(
         }
         val inferredMimeType = detectMimeType(normalizedDirectData)
 
-        val mediaItemBuilder = MediaItem.Builder()
-            .setUri(cleanPlaybackUrl)
+        currentMediaSourceFactory = mediaSourceFactory
+        currentPlaybackUrl = cleanPlaybackUrl
+        currentInferredMimeType = inferredMimeType
+        currentExternalSubtitles.clear()
+        currentExternalSubtitles.addAll(externalSubtitles)
 
-        if (externalSubtitles.isNotEmpty()) {
-            val subConfigs = externalSubtitles.mapNotNull { sub ->
-                val cleanUrl = sub.url.trim()
-                if (!cleanUrl.startsWith("http")) return@mapNotNull null
-                val lowerUrl = cleanUrl.lowercase()
-                val mime = when {
-                    lowerUrl.contains(".vtt") -> MimeTypes.TEXT_VTT
-                    lowerUrl.contains(".ass") || lowerUrl.contains(".ssa") -> MimeTypes.TEXT_SSA
-                    else -> MimeTypes.APPLICATION_SUBRIP
-                }
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(cleanUrl))
-                    .setMimeType(mime)
-                    .setLanguage(sub.language ?: sub.name)
-                    .setLabel(sub.name)
-                    .setSelectionFlags(0)
-                    .build()
-            }
-            if (subConfigs.isNotEmpty()) {
-                mediaItemBuilder.setSubtitleConfigurations(subConfigs)
-            }
-        }
-
-        if (inferredMimeType != null) {
-            mediaItemBuilder.setMimeType(inferredMimeType)
-            Log.i(TAG, "Configured MediaItem with explicit MIME type: $inferredMimeType for URL type: ${directData.urlType}")
-        }
-
-        val mediaItem = mediaItemBuilder.build()
+        val mediaItem = buildMediaItemWithSubtitles(cleanPlaybackUrl, inferredMimeType, currentExternalSubtitles)
         val mediaSource = mediaSourceFactory.createMediaSource(mediaItem)
 
         val player = getOrCreateExoPlayer()
@@ -847,6 +836,103 @@ class PlayerManager(
         return player
     }
 
+    private fun buildMediaItemWithSubtitles(
+        playbackUrl: String,
+        inferredMimeType: String?,
+        subtitles: List<ExternalSubtitleTrack>
+    ): MediaItem {
+        val builder = MediaItem.Builder().setUri(playbackUrl)
+        if (subtitles.isNotEmpty()) {
+            val subConfigs = subtitles.mapNotNull { sub ->
+                val cleanUrl = sub.url.trim()
+                val uri = when {
+                    cleanUrl.startsWith("http://") || cleanUrl.startsWith("https://") || cleanUrl.startsWith("file://") ->
+                        Uri.parse(cleanUrl)
+                    cleanUrl.startsWith("/") ->
+                        Uri.fromFile(java.io.File(cleanUrl))
+                    else -> return@mapNotNull null
+                }
+                val lowerUrl = cleanUrl.lowercase()
+                val mime = when {
+                    lowerUrl.contains(".vtt") -> MimeTypes.TEXT_VTT
+                    lowerUrl.contains(".ass") || lowerUrl.contains(".ssa") -> MimeTypes.TEXT_SSA
+                    else -> MimeTypes.APPLICATION_SUBRIP
+                }
+                MediaItem.SubtitleConfiguration.Builder(uri)
+                    .setMimeType(mime)
+                    .setLanguage(sub.language ?: sub.name)
+                    .setLabel(sub.name)
+                    .setSelectionFlags(0)
+                    .build()
+            }
+            if (subConfigs.isNotEmpty()) {
+                builder.setSubtitleConfigurations(subConfigs)
+            }
+        }
+        if (inferredMimeType != null) {
+            builder.setMimeType(inferredMimeType)
+        }
+        return builder.build()
+    }
+
+    fun attachExternalSubtitles(
+        tracks: List<ExternalSubtitleTrack>,
+        autoSelectHint: String? = null,
+        forceSelect: Boolean = false
+    ) {
+        if (tracks.isEmpty()) return
+        val player = exoPlayer ?: return
+        val factory = currentMediaSourceFactory ?: return
+        val url = currentPlaybackUrl ?: return
+
+        var changed = false
+        for (t in tracks) {
+            val clean = t.url.trim()
+            if (clean.isBlank()) continue
+            val existingIdx = currentExternalSubtitles.indexOfFirst { it.url.trim() == clean }
+            if (existingIdx < 0) {
+                currentExternalSubtitles.add(t)
+                changed = true
+            }
+        }
+
+        if (!autoSelectHint.isNullOrBlank()) {
+            pendingAutoSelectSubtitle = autoSelectHint.trim()
+        }
+
+        if (!changed) {
+            if (forceSelect && !autoSelectHint.isNullOrBlank()) {
+                val match = findMatchingSubtitleOption(_availableSubtitles.value, autoSelectHint)
+                if (match != null) {
+                    pendingAutoSelectSubtitle = null
+                    selectTrack(match)
+                }
+            }
+            return
+        }
+
+        val savedPos = player.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = player.playWhenReady
+        val mediaItem = buildMediaItemWithSubtitles(url, currentInferredMimeType, currentExternalSubtitles)
+        val newSource = factory.createMediaSource(mediaItem)
+        player.setMediaSource(newSource, savedPos)
+        player.prepare()
+        player.playWhenReady = shouldPlay
+    }
+
+    private fun findMatchingSubtitleOption(options: List<TrackOption>, hint: String): TrackOption? {
+        val norm = hint.trim().lowercase()
+        if (norm.isBlank()) return null
+        return options.firstOrNull { opt ->
+            opt.id.startsWith("sub_") && (
+                opt.label.lowercase().contains(norm) ||
+                    opt.label.equals(norm, ignoreCase = true)
+                )
+        } ?: options.firstOrNull { opt ->
+            opt.id.startsWith("sub_") && norm.length >= 2 && opt.label.lowercase().startsWith(norm.take(2))
+        }
+    }
+
     private fun extractTracks(tracks: Tracks, providerDiagnostic: String) {
         val extracted = extractTracksFromMedia3(tracks, providerDiagnostic)
 
@@ -866,6 +952,15 @@ class PlayerManager(
         _availableAudioTracks.value = extracted.audioTracks
         _availableSubtitles.value = extracted.subtitleTracks
         _availableQualities.value = extracted.videoQualities
+
+        val hint = pendingAutoSelectSubtitle
+        if (!hint.isNullOrBlank()) {
+            val match = findMatchingSubtitleOption(extracted.subtitleTracks, hint)
+            if (match != null) {
+                pendingAutoSelectSubtitle = null
+                selectTrack(match)
+            }
+        }
     }
 
     fun selectTrack(option: TrackOption) {
@@ -1003,14 +1098,27 @@ class PlayerManager(
     }
 
     fun setSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.25f, 3.0f)
         if (_libVlcActive.value) {
-            libVlcAdapter?.setSpeed(speed)
-            _playbackSpeed.value = speed
+            libVlcAdapter?.setSpeed(clamped)
+            _playbackSpeed.value = clamped
             return
         }
-        exoPlayer?.setPlaybackSpeed(speed)
-        _playbackSpeed.value = speed
+        exoPlayer?.playbackParameters = androidx.media3.common.PlaybackParameters(clamped, 1.0f)
+        _playbackSpeed.value = clamped
     }
+
+    fun resetSpeed() = setSpeed(1.0f)
+
+    fun setAudioDelayMs(delayMs: Long) {
+        val clamped = delayMs.coerceIn(-5000L, 5000L)
+        _audioDelayMs.value = clamped
+        if (_libVlcActive.value) {
+            libVlcAdapter?.setAudioDelayMs(clamped)
+        }
+    }
+
+    fun resetAudioDelay() = setAudioDelayMs(0L)
 
     fun cycleResizeMode(): String {
         val next = when (_resizeMode.value) {

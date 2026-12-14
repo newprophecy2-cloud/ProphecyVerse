@@ -88,6 +88,24 @@ class DownloadManager private constructor(
     private val _storageStats = MutableStateFlow(StorageStats(0L, 0L, 0L))
     val storageStats: StateFlow<StorageStats> = _storageStats.asStateFlow()
 
+    private val pendingEpisodeSubtitles = java.util.concurrent.ConcurrentHashMap<String, List<Pair<String, String>>>()
+
+    fun registerEpisodeSubtitles(episodeId: String, subtitles: List<Pair<String, String>>) {
+        if (subtitles.isNotEmpty()) {
+            pendingEpisodeSubtitles[episodeId] = subtitles
+        }
+    }
+
+    private suspend fun savePendingSubtitles(episodeId: String, videoFile: File) {
+        val subs = pendingEpisodeSubtitles[episodeId].orEmpty()
+        if (subs.isEmpty()) return
+        runCatching {
+            com.example.data.subtitles.SubtitleRepository.saveSubtitlesAlongsideVideo(context, videoFile, subs)
+        }.onFailure {
+            Log.w(TAG, "Subtitle save failed for $episodeId (video download unaffected): ${it.message}")
+        }
+    }
+
     init {
         refreshStorageStats()
     }
@@ -340,11 +358,13 @@ class DownloadManager private constructor(
                         protocolHint = protocolHint
                     )
                 } else {
-                    // App-private target file (NORMAL & PREMIUM existing download behavior preserved unchanged)
-                    val sanitizedAnime = animeId.replace(Regex("[^a-zA-Z0-9_]"), "_")
-                    val baseName = if (isMovie) "${sanitizedAnime}_movie" else "${sanitizedAnime}_s${seasonNumber}_e${episodeNumber}"
-                    val finalFile = File(mediaDir, "$baseName.mp4")
-                    val tempFile = File(mediaDir, "$baseName.tmp")
+                    // App-private target file organized by Title / Episode folder
+                    val sanitizedAnime = animeTitle.ifBlank { animeId }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
+                    val epLabel = if (isMovie) "Movie" else "Episode_${episodeNumber.toString().padStart(2, '0')}"
+                    val episodeDir = File(mediaDir, "$sanitizedAnime/$epLabel").apply { mkdirs() }
+                    val baseName = if (isMovie) sanitizedAnime else "Episode_${episodeNumber.toString().padStart(2, '0')}"
+                    val finalFile = File(episodeDir, "$baseName.mp4")
+                    val tempFile = File(episodeDir, "$baseName.tmp")
 
                     executeDownloadLoop(
                         episodeId = episodeId,
@@ -513,6 +533,7 @@ class DownloadManager private constructor(
                                 errorMessage = null
                             )
                         )
+                        savePendingSubtitles(episodeId, finalFile)
                         refreshStorageStats()
                     }
                     return@withContext
@@ -666,6 +687,7 @@ class DownloadManager private constructor(
                             errorMessage = null
                         )
                     )
+                    savePendingSubtitles(episodeId, finalFile)
                 } else {
                     downloadDao.upsertDownload(
                         entry.copy(

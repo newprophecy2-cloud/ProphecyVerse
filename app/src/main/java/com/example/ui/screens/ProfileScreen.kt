@@ -123,6 +123,7 @@ fun ProfileScreen(
     onNavigateToPvWallet: () -> Unit = {},
     onNavigateToRedeemCenter: () -> Unit = {},
     onNavigateToRedeemStore: () -> Unit = {},
+    onNavigateToPartners: () -> Unit = {},
     onNavigateToDeviceManagement: () -> Unit = {},
     onNavigateToNpVipGallery: () -> Unit = {},
     onPlayHistoryItem: (animeId: String, episodeId: String) -> Unit = { _, _ -> }
@@ -643,6 +644,12 @@ fun ProfileScreen(
                         title = "Redeem Center",
                         subtitle = "Enter gift or NP-VIP giveaway codes",
                         onClick = onNavigateToRedeemCenter
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Default.ConfirmationNumber,
+                        title = "Are You Need Redeem Code?",
+                        subtitle = "Explore official partners to get redeem codes",
+                        onClick = onNavigateToPartners
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.Storefront,

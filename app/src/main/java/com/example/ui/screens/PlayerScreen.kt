@@ -246,6 +246,7 @@ fun PlayerScreen(
     val audioTracks by viewModel.unifiedAudioTracks.collectAsStateWithLifecycle()
     val subTracks by viewModel.playerManager.availableSubtitles.collectAsStateWithLifecycle()
     val qualities by viewModel.playerManager.availableQualities.collectAsStateWithLifecycle()
+    val audioDelayMs by viewModel.playerManager.audioDelayMs.collectAsStateWithLifecycle()
     val membershipRepo = remember { com.example.data.membership.MembershipRepository.getInstance(context) }
     val entitlement by membershipRepo.entitlement.collectAsStateWithLifecycle()
     val hdPlaybackAllowed = true
@@ -966,6 +967,7 @@ fun PlayerScreen(
                     onSwitchSource = { viewModel.switchSource(it); activeDrawerTab = PlayerDrawerTab.NONE },
                     onSelectAudioTrack = { viewModel.selectAudioTrack(it); activeDrawerTab = PlayerDrawerTab.NONE },
                     onSelectSubTrack = { viewModel.playerManager.selectTrack(it); activeDrawerTab = PlayerDrawerTab.NONE },
+                    onSelectSubtitleUrl = { name, url, lang -> viewModel.attachAndSelectSubtitle(name, url, lang) },
                     onSelectQualityTrack = { q ->
                         val isHdLocked = !canUsePremiumFeatures && (q.label.contains("720") || q.label.contains("1080") || q.label.contains("1440") || q.label.contains("4K"))
                         if (isHdLocked) {
@@ -998,7 +1000,12 @@ fun PlayerScreen(
                         sleepTimerOption = opt
                         activeDrawerTab = PlayerDrawerTab.NONE
                     },
-                    onDismiss = { activeDrawerTab = PlayerDrawerTab.NONE }
+                    onDismiss = { activeDrawerTab = PlayerDrawerTab.NONE },
+                    audioDelayMs = audioDelayMs,
+                    onSetAudioDelayMs = { viewModel.playerManager.setAudioDelayMs(it) },
+                    onResetAudioDelay = { viewModel.playerManager.resetAudioDelay() },
+                    titleId = anime?.id.orEmpty(),
+                    titleName = anime?.preferredTitle.orEmpty()
                 )
             }
         }
@@ -1408,6 +1415,7 @@ fun PlayerScreen(
             onSwitchSource = { viewModel.switchSource(it); showPortraitTrackSheet = false },
             onSelectAudioTrack = { viewModel.selectAudioTrack(it); showPortraitTrackSheet = false },
             onSelectSubTrack = { viewModel.playerManager.selectTrack(it); showPortraitTrackSheet = false },
+            onSelectSubtitleUrl = { name, url, lang -> viewModel.attachAndSelectSubtitle(name, url, lang) },
             onSelectQualityTrack = { q ->
                 val isHdLocked = !canUsePremiumFeatures && (q.label.contains("720") || q.label.contains("1080") || q.label.contains("1440") || q.label.contains("4K"))
                 if (isHdLocked) {
@@ -1435,7 +1443,12 @@ fun PlayerScreen(
                 sleepTimerOption = opt
                 showPortraitTrackSheet = false
             },
-            onDismiss = { showPortraitTrackSheet = false }
+            onDismiss = { showPortraitTrackSheet = false },
+            audioDelayMs = audioDelayMs,
+            onSetAudioDelayMs = { viewModel.playerManager.setAudioDelayMs(it) },
+            onResetAudioDelay = { viewModel.playerManager.resetAudioDelay() },
+            titleId = anime?.id.orEmpty(),
+            titleName = anime?.preferredTitle.orEmpty()
         )
     }
 
@@ -3369,7 +3382,13 @@ private fun LandscapeSideDrawerPanel(
     onSelectSeason: (Int) -> Unit,
     onSelectEpisode: (EpisodeEntry) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    audioDelayMs: Long = 0L,
+    onSetAudioDelayMs: (Long) -> Unit = {},
+    onResetAudioDelay: () -> Unit = {},
+    titleId: String = "",
+    titleName: String = "",
+    onSelectSubtitleUrl: (name: String, url: String, lang: String) -> Unit = { _, _, _ -> }
 ) {
     Surface(
         color = Color(0xE61C1E21),
@@ -3429,12 +3448,18 @@ private fun LandscapeSideDrawerPanel(
                     onSwitchSource = onSwitchSource,
                     onSelectAudioTrack = onSelectAudioTrack,
                     onSelectSubTrack = onSelectSubTrack,
+                    onSelectSubtitleUrl = onSelectSubtitleUrl,
                     onSelectQualityTrack = onSelectQualityTrack,
                     onSetSpeed = onSetSpeed,
                     onSetSubtitleFontScale = onSetSubtitleFontScale,
                     onSelectSeason = onSelectSeason,
                     onSelectEpisode = onSelectEpisode,
-                    onSelectSleepTimer = onSelectSleepTimer
+                    onSelectSleepTimer = onSelectSleepTimer,
+                    audioDelayMs = audioDelayMs,
+                    onSetAudioDelayMs = onSetAudioDelayMs,
+                    onResetAudioDelay = onResetAudioDelay,
+                    titleId = titleId,
+                    titleName = titleName
                 )
             }
         }
@@ -3462,7 +3487,13 @@ private fun PortraitPlayerSettingsSheet(
     onSetSpeed: (Float) -> Unit,
     onSetSubtitleFontScale: (Float) -> Unit,
     onSelectSleepTimer: (SleepTimerOption) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    audioDelayMs: Long = 0L,
+    onSetAudioDelayMs: (Long) -> Unit = {},
+    onResetAudioDelay: () -> Unit = {},
+    titleId: String = "",
+    titleName: String = "",
+    onSelectSubtitleUrl: (name: String, url: String, lang: String) -> Unit = { _, _, _ -> }
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -3514,12 +3545,18 @@ private fun PortraitPlayerSettingsSheet(
                     onSwitchSource = onSwitchSource,
                     onSelectAudioTrack = onSelectAudioTrack,
                     onSelectSubTrack = onSelectSubTrack,
+                    onSelectSubtitleUrl = onSelectSubtitleUrl,
                     onSelectQualityTrack = onSelectQualityTrack,
                     onSetSpeed = onSetSpeed,
                     onSetSubtitleFontScale = onSetSubtitleFontScale,
                     onSelectSeason = {},
                     onSelectEpisode = {},
-                    onSelectSleepTimer = onSelectSleepTimer
+                    onSelectSleepTimer = onSelectSleepTimer,
+                    audioDelayMs = audioDelayMs,
+                    onSetAudioDelayMs = onSetAudioDelayMs,
+                    onResetAudioDelay = onResetAudioDelay,
+                    titleId = titleId,
+                    titleName = titleName
                 )
             }
         }
@@ -3551,7 +3588,13 @@ private fun PlayerSettingsContentBody(
     onSetSubtitleFontScale: (Float) -> Unit,
     onSelectSeason: (Int) -> Unit,
     onSelectEpisode: (EpisodeEntry) -> Unit,
-    onSelectSleepTimer: (SleepTimerOption) -> Unit
+    onSelectSleepTimer: (SleepTimerOption) -> Unit,
+    audioDelayMs: Long = 0L,
+    onSetAudioDelayMs: (Long) -> Unit = {},
+    onResetAudioDelay: () -> Unit = {},
+    titleId: String = "",
+    titleName: String = "",
+    onSelectSubtitleUrl: (name: String, url: String, lang: String) -> Unit = { _, _, _ -> }
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -3679,6 +3722,17 @@ private fun PlayerSettingsContentBody(
                         }
                     }
                 }
+                item {
+                    PlayerSubtitleSearchAndAiSection(
+                        titleId = titleId.ifBlank { currentEpisode?.animeId.orEmpty() },
+                        titleName = titleName,
+                        episodeId = currentEpisode?.id.orEmpty(),
+                        seasonNumber = selectedSeason,
+                        episodeNumber = currentEpisode?.episodeNumber ?: 0,
+                        mediaUrl = activeSource?.id.orEmpty(),
+                        onSelectSubtitleUrl = onSelectSubtitleUrl
+                    )
+                }
             }
 
             PlayerDrawerTab.SPEED -> {
@@ -3688,6 +3742,13 @@ private fun PlayerSettingsContentBody(
                         label = if (speed == 1.0f) "1.0x (Normal)" else "${speed}x",
                         isSelected = abs(playbackSpeed - speed) < 0.02f,
                         onClick = { onSetSpeed(speed) }
+                    )
+                }
+                item {
+                    PlayerAudioDelaySection(
+                        audioDelayMs = audioDelayMs,
+                        onSetAudioDelayMs = onSetAudioDelayMs,
+                        onResetAudioDelay = onResetAudioDelay
                     )
                 }
             }

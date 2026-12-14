@@ -778,6 +778,7 @@ sealed interface HeroCarouselItem {
     data class Content(val anime: AnimeEntry) : HeroCarouselItem
     data class CustomAd(val slide: com.example.ads.HeroAdSlide) : HeroCarouselItem
     data class UnityBanner(val placementId: String) : HeroCarouselItem
+    data class CollabCover(val cover: com.example.data.collab.HeroCollabCover) : HeroCarouselItem
 }
 
 @Composable
@@ -788,6 +789,8 @@ fun HeroCarouselBanner(
     val context = LocalContext.current
     val globalAdManager = remember(context) { com.example.ads.GlobalAdManager.getInstance(context) }
     val adSnapshot by globalAdManager.snapshot.collectAsState()
+    val collabState by com.example.data.collab.PartnersCollabRepository.collabConfig.collectAsState()
+    val heroCollab = collabState.hero
     val heroAds = adSnapshot.heroAds
     val rule = adSnapshot.userRules[adSnapshot.effectiveTier]
         ?: adSnapshot.userRules[com.example.ads.AdAccountTier.GUEST]
@@ -799,7 +802,7 @@ fun HeroCarouselBanner(
         mutableStateOf(false)
     }
 
-    val slides: List<HeroCarouselItem> = remember(items, heroAds, adsAllowed, unityBannerFailed) {
+    val slides: List<HeroCarouselItem> = remember(items, heroAds, adsAllowed, unityBannerFailed, heroCollab) {
         val adPool = mutableListOf<HeroCarouselItem>()
         if (adsAllowed) {
             heroAds.slides.forEach { adPool.add(HeroCarouselItem.CustomAd(it)) }
@@ -807,7 +810,7 @@ fun HeroCarouselBanner(
                 adPool.add(HeroCarouselItem.UnityBanner(heroAds.unityPlacementId))
             }
         }
-        when {
+        val baseSlides: List<HeroCarouselItem> = when {
             !adsAllowed || heroAds.displayMode == com.example.ads.HeroDisplayMode.CONTENT_ONLY || adPool.isEmpty() ->
                 items.map { HeroCarouselItem.Content(it) }
 
@@ -827,6 +830,21 @@ fun HeroCarouselBanner(
                 }
                 if (items.isEmpty()) mixed.addAll(adPool)
                 mixed
+            }
+        }
+
+        val activeCovers = heroCollab.covers.map { HeroCarouselItem.CollabCover(it) }
+        when (heroCollab.mode) {
+            com.example.data.collab.HeroCollabMode.NORMAL -> baseSlides
+            com.example.data.collab.HeroCollabMode.NORMAL_PLUS_SINGLE -> {
+                val single = activeCovers.take(1)
+                if (single.isEmpty()) baseSlides else single + baseSlides
+            }
+            com.example.data.collab.HeroCollabMode.NORMAL_PLUS_MULTI -> {
+                if (activeCovers.isEmpty()) baseSlides else activeCovers + baseSlides
+            }
+            com.example.data.collab.HeroCollabMode.COLLAB_ONLY -> {
+                if (activeCovers.isNotEmpty()) activeCovers else baseSlides
             }
         }
     }
@@ -879,6 +897,12 @@ fun HeroCarouselBanner(
                     unityPlacementId = slide.placementId,
                     onLoadFailed = { unityBannerFailed = true }
                 )
+                is HeroCarouselItem.CollabCover -> HeroCollabCoverSlide(
+                    cover = slide.cover,
+                    onClick = {
+                        com.example.data.collab.PartnersCollabRepository.openExternalUrl(context, slide.cover.destinationUrl)
+                    }
+                )
             }
         }
 
@@ -901,6 +925,31 @@ fun HeroCarouselBanner(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun HeroCollabCoverSlide(
+    cover: com.example.data.collab.HeroCollabCover,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Black,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(195.dp)
+            .clickable(enabled = com.example.data.collab.PartnersCollabRepository.isValidExternalUrl(cover.destinationUrl), onClick = onClick)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = cover.imageUrl,
+                contentDescription = cover.title.ifBlank { "Collaboration Banner" },
+                contentScale = if (cover.fitMode == "contain") ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
