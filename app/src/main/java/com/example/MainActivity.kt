@@ -208,18 +208,21 @@ class MainActivity : ComponentActivity() {
         }
 
         val ctx = applicationContext
+        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowRam = am?.isLowRamDevice == true
         coil.Coil.setImageLoader {
             coil.ImageLoader.Builder(ctx)
                 .okHttpClient { com.example.data.remote.NetworkModule.okHttpClient }
+                .allowRgb565(isLowRam)
                 .memoryCache {
                     coil.memory.MemoryCache.Builder(ctx)
-                        .maxSizePercent(0.25)
+                        .maxSizePercent(if (isLowRam) 0.12 else 0.25)
                         .build()
                 }
                 .diskCache {
                     coil.disk.DiskCache.Builder()
                         .directory(ctx.cacheDir.resolve("coil_image_cache"))
-                        .maxSizeBytes(150L * 1024L * 1024L)
+                        .maxSizeBytes(if (isLowRam) 64L * 1024L * 1024L else 150L * 1024L * 1024L)
                         .build()
                 }
                 .respectCacheHeaders(false)
