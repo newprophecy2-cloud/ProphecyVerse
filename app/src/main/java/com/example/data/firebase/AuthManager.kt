@@ -262,11 +262,540 @@ class AuthManager private constructor(private val context: Context) {
     }
 
     suspend fun sendPasswordReset(email: String): Result<Unit> {
-        return Result.failure(IllegalStateException("Contact Admin to reset password for ${email.trim()}."))
+        val res = startForgotPassword(email)
+        return if (res.isSuccess) Result.success(Unit) else Result.failure(res.exceptionOrNull() ?: IllegalStateException("Password reset failed"))
+    }
+
+    data class OtpChallengeInfo(
+        val challengeId: String,
+        val email: String,
+        val expiresInSec: Int = 600,
+        val resendCooldownSec: Int = 60,
+        val message: String? = null
+    )
+
+    sealed class LoginOutcome {
+        data class Authenticated(val user: AppUser) : LoginOutcome()
+        data class Requires2fa(val challenge: OtpChallengeInfo) : LoginOutcome()
+    }
+
+    sealed class GoogleAuthStep {
+        data class RequirePvPassword(
+            val googleToken: String,
+            val email: String,
+            val displayName: String,
+            val photoUrl: String?,
+            val twoFactorEnabled: Boolean,
+            val isLinkingExistingEmail: Boolean
+        ) : GoogleAuthStep()
+
+        data class RequireRegistrationPassword(
+            val googleToken: String,
+            val email: String,
+            val displayName: String,
+            val photoUrl: String?
+        ) : GoogleAuthStep()
+    }
+
+    data class AuthMeInfo(
+        val uid: String,
+        val accountCode: String,
+        val email: String?,
+        val displayName: String,
+        val authProvider: String,
+        val emailVerified: Boolean,
+        val twoFactorEnabled: Boolean
+    )
+
+    data class UserSessionItem(
+        val sessionId: String,
+        val deviceId: String?,
+        val authKind: String,
+        val ip: String?,
+        val lastSeenMs: Long,
+        val isCurrent: Boolean
+    )
+
+    private suspend fun applyAuthenticatedResponse(res: JSONObject, fallbackEmail: String): Result<AppUser> {
+        val uid = res.optString("uid")
+        val token = res.optString("token")
+        val resolvedEmail = res.optString("email").ifBlank { fallbackEmail }.trim().lowercase()
+        if (uid.isBlank() || token.isBlank()) {
+            return Result.failure(IllegalStateException("Invalid authentication response from server."))
+        }
+        val photoUrl = res.optString("photoUrl").takeIf { it.isNotBlank() && it != "null" }
+        if (!photoUrl.isNullOrBlank()) {
+            context.getSharedPreferences("pv_profile_photo_prefs", Context.MODE_PRIVATE)
+                .edit().putString("photo_url", photoUrl).apply()
+        }
+        val prevGuestUid = CloudflareApiClient.getUid(context)?.takeIf { it.startsWith("guest_") }
+        CloudflareApiClient.saveSession(context, uid, resolvedEmail, false, token)
+        MemoryCacheManager.getInstance().invalidateProfile()
+        migrateGuestDataSafely(prevGuestUid, uid)
+        val user = AppUser(uid = uid, email = resolvedEmail, isAnonymous = false)
+        val profile = UserProfile(uid = uid, email = resolvedEmail, isAnonymous = false)
+        _userProfile.value = profile
+        _authState.value = AuthState.Authenticated(user, resolvedEmail, profile)
+        _sessionStatus.value = SessionStatus.AUTHENTICATED
+        _ownerIdFlow.value = uid
+        InstallationManager.getInstance(context).initializeAndSyncSuspend()
+        return Result.success(user)
+    }
+
+    suspend fun startManualRegistration(
+        email: String,
+        password: String,
+        confirmPassword: String,
+        displayName: String? = null
+    ): Result<OtpChallengeInfo> {
+        return try {
+            val normalizedEmail = email.trim().lowercase()
+            val cleanName = displayName?.trim()?.takeIf { it.isNotEmpty() }
+            val guestUid = CloudflareApiClient.getUid(context)?.takeIf { it.startsWith("guest_") }
+            val body = JSONObject().apply {
+                put("email", normalizedEmail)
+                put("password", password)
+                put("confirmPassword", confirmPassword)
+                if (cleanName != null) put("displayName", cleanName)
+                if (!guestUid.isNullOrBlank()) put("guestUid", guestUid)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/register/start", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Unable to send verification code.")))
+            }
+            Result.success(
+                OtpChallengeInfo(
+                    challengeId = res.optString("challengeId"),
+                    email = res.optString("email", normalizedEmail),
+                    expiresInSec = res.optInt("expiresInSec", 600),
+                    resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyManualRegistration(challengeId: String, otp: String): Result<AppUser> {
+        return try {
+            val body = JSONObject().apply {
+                put("challengeId", challengeId.trim())
+                put("otp", otp.trim())
+                put("deviceId", InstallationManager.getInstance(context).installationId)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/register/verify", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Verification failed.")))
+            }
+            applyAuthenticatedResponse(res, res.optString("email"))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resendOtp(challengeId: String): Result<OtpChallengeInfo> {
+        return try {
+            val res = CloudflareApiClient.post(
+                context,
+                "/v1/auth/resend-otp",
+                JSONObject().put("challengeId", challengeId.trim()),
+                authenticated = false
+            )
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Failed to resend code.")))
+            }
+            Result.success(
+                OtpChallengeInfo(
+                    challengeId = res.optString("challengeId", challengeId),
+                    email = "",
+                    expiresInSec = res.optInt("expiresInSec", 600),
+                    resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loginWithEmailOutcome(email: String, pass: String): Result<LoginOutcome> {
+        return try {
+            val normalizedEmail = email.trim().lowercase()
+            val body = JSONObject().apply {
+                put("email", normalizedEmail)
+                put("password", pass)
+                put("deviceId", InstallationManager.getInstance(context).installationId)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/login", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Login failed")))
+            }
+            if (res.optBoolean("requires2fa", false)) {
+                return Result.success(
+                    LoginOutcome.Requires2fa(
+                        OtpChallengeInfo(
+                            challengeId = res.optString("challengeId"),
+                            email = res.optString("email", normalizedEmail),
+                            expiresInSec = res.optInt("expiresInSec", 600),
+                            resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                        )
+                    )
+                )
+            }
+            val userRes = applyAuthenticatedResponse(res, normalizedEmail)
+            userRes.map { LoginOutcome.Authenticated(it) }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verify2faLogin(challengeId: String, otp: String): Result<AppUser> {
+        return try {
+            val body = JSONObject().apply {
+                put("challengeId", challengeId.trim())
+                put("otp", otp.trim())
+                put("deviceId", InstallationManager.getInstance(context).installationId)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/verify-2fa", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "2FA verification failed.")))
+            }
+            applyAuthenticatedResponse(res, res.optString("email"))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchGoogleWebClientId(): Result<String> {
+        return try {
+            val res = CloudflareApiClient.get(context, "/v1/auth/config", authenticated = false)
+            val webId = res.optString("googleWebClientId").trim()
+            if (webId.isBlank()) {
+                Result.failure(IllegalStateException("Google Web OAuth Client ID is not configured on the server yet."))
+            } else {
+                Result.success(webId)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyGoogleIdToken(idToken: String): Result<GoogleAuthStep> {
+        return try {
+            val res = CloudflareApiClient.post(
+                context,
+                "/v1/auth/google",
+                JSONObject().put("idToken", idToken),
+                authenticated = false
+            )
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Google verification failed.")))
+            }
+            val status = res.optString("status")
+            val gToken = res.optString("googleToken")
+            val email = res.optString("email")
+            val name = res.optString("displayName")
+            val photo = res.optString("photoUrl").takeIf { it.isNotBlank() && it != "null" }
+            when (status) {
+                "REQUIRE_PV_PASSWORD" -> Result.success(
+                    GoogleAuthStep.RequirePvPassword(
+                        googleToken = gToken,
+                        email = email,
+                        displayName = name,
+                        photoUrl = photo,
+                        twoFactorEnabled = res.optBoolean("twoFactorEnabled", false),
+                        isLinkingExistingEmail = false
+                    )
+                )
+                "REQUIRE_LINK_PASSWORD" -> Result.success(
+                    GoogleAuthStep.RequirePvPassword(
+                        googleToken = gToken,
+                        email = email,
+                        displayName = name,
+                        photoUrl = photo,
+                        twoFactorEnabled = res.optBoolean("twoFactorEnabled", false),
+                        isLinkingExistingEmail = true
+                    )
+                )
+                "REQUIRE_REGISTRATION_PASSWORD" -> Result.success(
+                    GoogleAuthStep.RequireRegistrationPassword(
+                        googleToken = gToken,
+                        email = email,
+                        displayName = name,
+                        photoUrl = photo
+                    )
+                )
+                else -> Result.failure(IllegalStateException("Unexpected Google auth status: $status"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startGoogleRegistration(
+        googleToken: String,
+        password: String,
+        confirmPassword: String,
+        displayName: String? = null
+    ): Result<OtpChallengeInfo> {
+        return try {
+            val guestUid = CloudflareApiClient.getUid(context)?.takeIf { it.startsWith("guest_") }
+            val body = JSONObject().apply {
+                put("googleToken", googleToken)
+                put("password", password)
+                put("confirmPassword", confirmPassword)
+                if (!displayName.isNullOrBlank()) put("displayName", displayName.trim())
+                if (!guestUid.isNullOrBlank()) put("guestUid", guestUid)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/google/register/start", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Unable to start Google registration.")))
+            }
+            Result.success(
+                OtpChallengeInfo(
+                    challengeId = res.optString("challengeId"),
+                    email = res.optString("email"),
+                    expiresInSec = res.optInt("expiresInSec", 600),
+                    resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyGoogleRegistration(challengeId: String, otp: String): Result<AppUser> {
+        return try {
+            val body = JSONObject().apply {
+                put("challengeId", challengeId.trim())
+                put("otp", otp.trim())
+                put("deviceId", InstallationManager.getInstance(context).installationId)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/google/register/verify", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Verification failed.")))
+            }
+            applyAuthenticatedResponse(res, res.optString("email"))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loginWithGoogleAndPassword(googleToken: String, password: String): Result<LoginOutcome> {
+        return try {
+            val body = JSONObject().apply {
+                put("googleToken", googleToken)
+                put("password", password)
+                put("deviceId", InstallationManager.getInstance(context).installationId)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/google/login", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Login failed.")))
+            }
+            if (res.optBoolean("requires2fa", false)) {
+                return Result.success(
+                    LoginOutcome.Requires2fa(
+                        OtpChallengeInfo(
+                            challengeId = res.optString("challengeId"),
+                            email = res.optString("email"),
+                            expiresInSec = res.optInt("expiresInSec", 600),
+                            resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                        )
+                    )
+                )
+            }
+            applyAuthenticatedResponse(res, res.optString("email")).map { LoginOutcome.Authenticated(it) }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startForgotPassword(email: String): Result<OtpChallengeInfo> {
+        return try {
+            val normalizedEmail = email.trim().lowercase()
+            val res = CloudflareApiClient.post(
+                context,
+                "/v1/auth/forgot-password",
+                JSONObject().put("email", normalizedEmail),
+                authenticated = false
+            )
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Password reset request failed.")))
+            }
+            Result.success(
+                OtpChallengeInfo(
+                    challengeId = res.optString("challengeId"),
+                    email = normalizedEmail,
+                    expiresInSec = res.optInt("expiresInSec", 600),
+                    resendCooldownSec = res.optInt("resendCooldownSec", 60),
+                    message = res.optString("message").takeIf { it.isNotBlank() }
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyForgotPasswordOtp(challengeId: String, otp: String): Result<String> {
+        return try {
+            val body = JSONObject().apply {
+                put("challengeId", challengeId.trim())
+                put("otp", otp.trim())
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/forgot-password/verify", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Invalid or expired code.")))
+            }
+            val resetToken = res.optString("resetToken")
+            if (resetToken.isBlank()) {
+                Result.failure(IllegalStateException("Missing reset token."))
+            } else {
+                Result.success(resetToken)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetPassword(
+        challengeId: String,
+        resetToken: String,
+        newPassword: String,
+        confirmPassword: String
+    ): Result<String> {
+        return try {
+            val body = JSONObject().apply {
+                put("challengeId", challengeId.trim())
+                put("resetToken", resetToken.trim())
+                put("newPassword", newPassword)
+                put("confirmPassword", confirmPassword)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/reset-password", body, authenticated = false)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Password reset failed.")))
+            }
+            Result.success(res.optString("message", "Password updated successfully."))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchAuthMe(): Result<AuthMeInfo> {
+        return try {
+            val res = CloudflareApiClient.get(context, "/v1/auth/me", authenticated = true)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Failed to load account security info.")))
+            }
+            Result.success(
+                AuthMeInfo(
+                    uid = res.optString("uid"),
+                    accountCode = res.optString("accountCode"),
+                    email = res.optString("email").takeIf { it.isNotBlank() && it != "null" },
+                    displayName = res.optString("displayName", "Viewer"),
+                    authProvider = res.optString("authProvider", "email"),
+                    emailVerified = res.optBoolean("emailVerified", false),
+                    twoFactorEnabled = res.optBoolean("twoFactorEnabled", false)
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startToggle2fa(enable: Boolean, currentPassword: String): Result<OtpChallengeInfo> {
+        return try {
+            val path = if (enable) "/v1/auth/2fa/enable" else "/v1/auth/2fa/disable"
+            val res = CloudflareApiClient.post(
+                context,
+                path,
+                JSONObject().put("currentPassword", currentPassword),
+                authenticated = true
+            )
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Unable to start 2FA update.")))
+            }
+            Result.success(
+                OtpChallengeInfo(
+                    challengeId = res.optString("challengeId"),
+                    email = res.optString("email"),
+                    expiresInSec = res.optInt("expiresInSec", 600),
+                    resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun confirmToggle2fa(enable: Boolean, challengeId: String, otp: String): Result<Boolean> {
+        return try {
+            val path = if (enable) "/v1/auth/2fa/enable" else "/v1/auth/2fa/disable"
+            val body = JSONObject().apply {
+                put("challengeId", challengeId.trim())
+                put("otp", otp.trim())
+            }
+            val res = CloudflareApiClient.post(context, path, body, authenticated = true)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Failed to update 2FA.")))
+            }
+            Result.success(res.optBoolean("twoFactorEnabled", enable))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchActiveSessions(): Result<List<UserSessionItem>> {
+        return try {
+            val res = CloudflareApiClient.get(context, "/v1/auth/sessions", authenticated = true)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Failed to fetch sessions.")))
+            }
+            val currentSid = res.optString("currentSessionId")
+            val arr = res.optJSONArray("sessions")
+            val list = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val sid = o.optString("session_id")
+                        add(
+                            UserSessionItem(
+                                sessionId = sid,
+                                deviceId = o.optString("device_id").takeIf { it.isNotBlank() && it != "null" },
+                                authKind = o.optString("auth_kind", "APK"),
+                                ip = o.optString("ip").takeIf { it.isNotBlank() && it != "null" },
+                                lastSeenMs = o.optLong("last_seen_ms", 0L),
+                                isCurrent = sid == currentSid
+                            )
+                        )
+                    }
+                }
+            }
+            Result.success(list)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeSession(sessionId: String?, revokeAll: Boolean = false): Result<Unit> {
+        return try {
+            val body = JSONObject().apply {
+                if (revokeAll) put("revokeAll", true)
+                if (!sessionId.isNullOrBlank()) put("sessionId", sessionId)
+            }
+            val res = CloudflareApiClient.post(context, "/v1/auth/sessions/revoke", body, authenticated = true)
+            if (!res.optBoolean("ok", false)) {
+                return Result.failure(IllegalStateException(res.optString("error", "Failed to revoke session.")))
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 
     fun signOut() {
         scope.launch {
+            runCatching {
+                CloudflareApiClient.post(context, "/v1/auth/logout", JSONObject(), authenticated = true)
+            }
             _sessionStatus.value = SessionStatus.LOGGED_OUT
             CloudflareApiClient.clearSession(context)
             MemoryCacheManager.getInstance().invalidateProfile()
