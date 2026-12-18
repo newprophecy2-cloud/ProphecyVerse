@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 enum class MusicSportsRootTab { MUSIC, SPORTS }
-enum class MusicSubTab { HOME, EXPLORE, SEARCH, LIBRARY }
+enum class MusicSubTab { HOME, EXPLORE, SEARCH, DOWNLOADED, LIBRARY }
 enum class SportsSubTab { HOME, LIVE, UPCOMING, RESULTS, FAVORITES }
 
 class MusicSportsViewModel(application: Application) : AndroidViewModel(application) {
@@ -22,6 +22,9 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     val repository = MusicSportsRepository(application)
     val playbackController = MusicPlaybackController.getInstance(application)
     val adController = MusicSportsAdController(application)
+    val musicDownloadManager = com.example.feature.musicsports.data.MusicDownloadManager.getInstance(application)
+    val downloadedMusicTracks = musicDownloadManager.downloadedTracks
+    val musicDownloadStates = musicDownloadManager.downloadStates
 
     private val _rootTab = MutableStateFlow(MusicSportsRootTab.MUSIC)
     val rootTab: StateFlow<MusicSportsRootTab> = _rootTab.asStateFlow()
@@ -200,25 +203,22 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
         if (force) musicHomeJob?.cancel()
         musicHomeJob = viewModelScope.launch {
             val hasCurrentData = _musicHome.value.trending.isNotEmpty() || _musicHome.value.sections.isNotEmpty()
-            if (!hasCurrentData) {
-                val cached = repository.getCachedMusicHome()
-                if (cached != null) {
-                    _musicHome.value = cached
-                    _musicOffline.value = false
-                    _musicLoading.value = false
-                } else {
-                    _musicLoading.value = true
-                }
+            if (!hasCurrentData || force) {
+                _musicLoading.value = true
             }
             _musicError.value = null
             repository.fetchMusicHome().onSuccess { (data, offline) ->
-                if (data.trending.isNotEmpty() || data.sections.isNotEmpty() || !hasCurrentData) {
-                    _musicHome.value = data
-                }
+                _musicHome.value = data
                 _musicOffline.value = offline
+                _musicError.value = null
             }.onFailure { err ->
-                if (_musicHome.value.trending.isEmpty() && _musicHome.value.sections.isEmpty()) {
+                if (!hasCurrentData) {
                     _musicError.value = err.message ?: "Failed to load music."
+                } else {
+                    _musicOffline.value = true
+                    if (force) {
+                        _musicError.value = err.message ?: "Failed to refresh music."
+                    }
                 }
             }
             _musicLoading.value = false
@@ -255,32 +255,77 @@ class MusicSportsViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun playTrackFromList(track: MusicTrack, list: List<MusicTrack>) {
-        if (track.playbackType == PlaybackCapabilityType.UNAVAILABLE ||
-            track.playbackType == PlaybackCapabilityType.SUBSCRIPTION_REQUIRED ||
-            track.playbackType == PlaybackCapabilityType.REGION_RESTRICTED
+        val localDownloaded = musicDownloadManager.getDownloadedTrack(track.id)?.toPlayableLocalTrack()
+        if (localDownloaded == null && (
+                track.playbackType == PlaybackCapabilityType.UNAVAILABLE ||
+                    track.playbackType == PlaybackCapabilityType.SUBSCRIPTION_REQUIRED ||
+                    track.playbackType == PlaybackCapabilityType.REGION_RESTRICTED
+                )
         ) {
             return
         }
         viewModelScope.launch {
-            val resolvedUrl = repository.resolveAuthorizedPlaybackUrl(track).getOrNull() ?: track.streamUrl
+            val resolvedUrl = localDownloaded?.streamUrl
+                ?: repository.resolveAuthorizedPlaybackUrl(track).getOrNull()
+                ?: track.streamUrl
             if (resolvedUrl.isBlank()) return@launch
-            val updatedList = list.map {
-                if (it.id == track.id) it.copy(streamUrl = resolvedUrl) else it
+            val updatedList = list.map { item ->
+                val dl = musicDownloadManager.getDownloadedTrack(item.id)?.toPlayableLocalTrack()
+                when {
+                    item.id == track.id -> item.copy(streamUrl = resolvedUrl)
+                    dl != null -> dl
+                    else -> item
+                }
             }.filter { it.streamUrl.isNotBlank() }
             val startIdx = updatedList.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
             playbackController.playQueue(updatedList, startIdx)
             _nowPlayingOpen.value = true
             val rec = _recentlyPlayed.value.toMutableList()
             rec.removeAll { it.id == track.id }
-            rec.add(0, track)
+            rec.add(0, localDownloaded ?: track)
             _recentlyPlayed.value = rec.take(25)
 
-            if (!track.id.startsWith("local_")) {
+            if (localDownloaded == null && !track.id.startsWith("local_")) {
                 val (_, lyrics) = repository.fetchTrackDetailsAndLyrics(track.id)
                 _currentLyrics.value = lyrics
             } else {
                 _currentLyrics.value = MusicLyrics()
             }
+        }
+    }
+
+    fun playDownloadedTrack(
+        entry: com.example.feature.musicsports.data.DownloadedMusicEntry,
+        allEntries: List<com.example.feature.musicsports.data.DownloadedMusicEntry>
+    ) {
+        val playableList = allEntries.map { it.toPlayableLocalTrack() }
+        val startIdx = playableList.indexOfFirst { it.id == entry.track.id }.coerceAtLeast(0)
+        playbackController.playQueue(playableList, startIdx)
+        _nowPlayingOpen.value = true
+        _currentLyrics.value = MusicLyrics()
+    }
+
+    fun downloadMusicTrack(track: MusicTrack) {
+        musicDownloadManager.downloadTrack(track)
+    }
+
+    fun pauseMusicDownload(trackId: String) {
+        musicDownloadManager.pauseDownload(trackId)
+    }
+
+    fun resumeMusicDownload(track: MusicTrack) {
+        musicDownloadManager.resumeDownload(track)
+    }
+
+    fun deleteDownloadedMusic(trackId: String) {
+        viewModelScope.launch {
+            musicDownloadManager.deleteDownloadedTrack(trackId)
+        }
+    }
+
+    fun clearAllDownloadedMusic() {
+        viewModelScope.launch {
+            musicDownloadManager.clearAllDownloads()
         }
     }
 

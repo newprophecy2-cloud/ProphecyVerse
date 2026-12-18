@@ -54,6 +54,8 @@ fun MusicSectionScreen(
     val liked by vm.likedTracks.collectAsState()
     val recent by vm.recentlyPlayed.collectAsState()
     val localTracks by vm.localTracks.collectAsState()
+    val downloadedTracks by vm.downloadedMusicTracks.collectAsState()
+    val downloadStates by vm.musicDownloadStates.collectAsState()
     val artistDetail by vm.selectedArtistDetail.collectAsState()
     val albumDetail by vm.selectedAlbumDetail.collectAsState()
     val playlistDetail by vm.selectedPlaylistDetail.collectAsState()
@@ -125,6 +127,7 @@ fun MusicSectionScreen(
                 MusicSubTab.HOME to "Home",
                 MusicSubTab.EXPLORE to "Explore",
                 MusicSubTab.SEARCH to "Search",
+                MusicSubTab.DOWNLOADED to "Downloaded",
                 MusicSubTab.LIBRARY to "Library",
             ).forEach { (id, label) ->
                 val active = tab == id
@@ -409,6 +412,13 @@ fun MusicSectionScreen(
                                     isLiked = liked.any { it.id == t.id },
                                     onPlay = { vm.playTrackFromList(t, searchTracks) },
                                     onLike = { vm.toggleLike(t) },
+                                    downloadState = downloadStates[t.id],
+                                    onDownload = if (vm.musicDownloadManager.isTrackDownloadable(t)) {
+                                        { vm.downloadMusicTrack(t) }
+                                    } else null,
+                                    onPauseDownload = { vm.pauseMusicDownload(t.id) },
+                                    onResumeDownload = { vm.resumeMusicDownload(t) },
+                                    onDeleteDownload = { vm.deleteDownloadedMusic(t.id) },
                                 )
                             }
                         }
@@ -502,6 +512,97 @@ fun MusicSectionScreen(
                                 isLiked = liked.any { it.id == t.id },
                                 onPlay = { vm.playTrackFromList(t, tracks) },
                                 onLike = { vm.toggleLike(t) },
+                                downloadState = downloadStates[t.id],
+                                onDownload = if (vm.musicDownloadManager.isTrackDownloadable(t)) {
+                                    { vm.downloadMusicTrack(t) }
+                                } else null,
+                                onPauseDownload = { vm.pauseMusicDownload(t.id) },
+                                onResumeDownload = { vm.resumeMusicDownload(t) },
+                                onDeleteDownload = { vm.deleteDownloadedMusic(t.id) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            MusicSubTab.DOWNLOADED -> {
+                val totalBytes = remember(downloadedTracks) {
+                    downloadedTracks.sumOf { it.fileSizeBytes }
+                }
+                val totalLabel = remember(totalBytes) {
+                    when {
+                        totalBytes >= 1024L * 1024L -> String.format("%.1f MB", totalBytes / (1024.0 * 1024.0))
+                        totalBytes >= 1024L -> "${totalBytes / 1024L} KB"
+                        else -> "0 KB"
+                    }
+                }
+                LazyColumn(contentPadding = PaddingValues(bottom = 90.dp)) {
+                    item {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Downloaded Music (${downloadedTracks.size})",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    text = "Offline storage: $totalLabel",
+                                    color = Color(0xFFB0B8C4),
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            if (downloadedTracks.isNotEmpty()) {
+                                OutlinedButton(onClick = { vm.clearAllDownloadedMusic() }) {
+                                    Text("Clear All", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                    if (downloadedTracks.isEmpty()) {
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 36.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "No downloaded tracks yet",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "Tap the download icon on any supported track in Home, Explore, or Search to save it for offline playback.",
+                                    color = Color(0xFFB0B8C4),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else {
+                        items(downloadedTracks, key = { "dl_${it.track.id}" }) { entry ->
+                            val sizeMb = if (entry.fileSizeBytes >= 1024L * 1024L) {
+                                String.format("%.1f MB", entry.fileSizeBytes / (1024.0 * 1024.0))
+                            } else {
+                                "${(entry.fileSizeBytes / 1024L).coerceAtLeast(1L)} KB"
+                            }
+                            MusicTrackRow(
+                                track = entry.track.copy(
+                                    artistName = "${entry.track.artistName} • $sizeMb"
+                                ),
+                                isLiked = liked.any { it.id == entry.track.id },
+                                onPlay = { vm.playDownloadedTrack(entry, downloadedTracks) },
+                                onLike = { vm.toggleLike(entry.track) },
+                                downloadState = downloadStates[entry.track.id],
+                                onDeleteDownload = { vm.deleteDownloadedMusic(entry.track.id) },
                             )
                         }
                     }
@@ -649,11 +750,19 @@ fun MusicTrackRow(
     isLiked: Boolean,
     onPlay: () -> Unit,
     onLike: () -> Unit,
+    downloadState: MusicDownloadState? = null,
+    onDownload: (() -> Unit)? = null,
+    onPauseDownload: (() -> Unit)? = null,
+    onResumeDownload: (() -> Unit)? = null,
+    onDeleteDownload: (() -> Unit)? = null,
 ) {
     val palette = LocalAppThemePalette.current
-    val playable = track.playbackType != PlaybackCapabilityType.UNAVAILABLE &&
-        track.playbackType != PlaybackCapabilityType.SUBSCRIPTION_REQUIRED &&
-        track.playbackType != PlaybackCapabilityType.REGION_RESTRICTED
+    val isDownloaded = downloadState?.status == MusicDownloadStatus.COMPLETED
+    val playable = isDownloaded || (
+        track.playbackType != PlaybackCapabilityType.UNAVAILABLE &&
+            track.playbackType != PlaybackCapabilityType.SUBSCRIPTION_REQUIRED &&
+            track.playbackType != PlaybackCapabilityType.REGION_RESTRICTED
+        )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -680,22 +789,78 @@ fun MusicTrackRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val statusSuffix = when (downloadState?.status) {
+                MusicDownloadStatus.DOWNLOADING -> "Downloading ${downloadState.progressPercent}%"
+                MusicDownloadStatus.PAUSED -> "Paused ${downloadState.progressPercent}%"
+                MusicDownloadStatus.FAILED -> downloadState.errorMessage ?: "Download failed"
+                MusicDownloadStatus.COMPLETED -> "Downloaded"
+                else -> when (track.playbackType) {
+                    PlaybackCapabilityType.FULL_LOCAL -> "Local"
+                    PlaybackCapabilityType.PREVIEW_ONLY -> "30s Preview"
+                    PlaybackCapabilityType.SUBSCRIPTION_REQUIRED -> "Subscription Required"
+                    PlaybackCapabilityType.REGION_RESTRICTED -> "Region Restricted"
+                    PlaybackCapabilityType.UNAVAILABLE -> "Unavailable"
+                    else -> "Stream"
+                }
+            }
             Text(
-                text = "${track.artistName} • ${
-                    when (track.playbackType) {
-                        PlaybackCapabilityType.FULL_LOCAL -> "Local"
-                        PlaybackCapabilityType.PREVIEW_ONLY -> "30s Preview"
-                        PlaybackCapabilityType.SUBSCRIPTION_REQUIRED -> "Subscription Required"
-                        PlaybackCapabilityType.REGION_RESTRICTED -> "Region Restricted"
-                        PlaybackCapabilityType.UNAVAILABLE -> "Unavailable"
-                        else -> "Stream"
-                    }
-                }",
-                color = Color(0xFFB0B8C4),
+                text = "${track.artistName} • $statusSuffix",
+                color = if (downloadState?.status == MusicDownloadStatus.FAILED) Color(0xFFFF8A80) else Color(0xFFB0B8C4),
                 fontSize = 11.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        when (downloadState?.status) {
+            MusicDownloadStatus.DOWNLOADING -> {
+                IconButton(onClick = { onPauseDownload?.invoke() }) {
+                    Icon(
+                        imageVector = Icons.Default.Pause,
+                        contentDescription = "Pause download",
+                        tint = palette.brandBright
+                    )
+                }
+            }
+            MusicDownloadStatus.PAUSED -> {
+                IconButton(onClick = { onResumeDownload?.invoke() }) {
+                    Icon(
+                        imageVector = Icons.Default.PlayArrow,
+                        contentDescription = "Resume download",
+                        tint = palette.brandBright
+                    )
+                }
+            }
+            MusicDownloadStatus.FAILED -> {
+                IconButton(onClick = { (onResumeDownload ?: onDownload)?.invoke() }) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Retry download",
+                        tint = Color(0xFFFF8A80)
+                    )
+                }
+            }
+            MusicDownloadStatus.COMPLETED -> {
+                if (onDeleteDownload != null) {
+                    IconButton(onClick = onDeleteDownload) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete download",
+                            tint = Color(0xFFB0B8C4)
+                        )
+                    }
+                }
+            }
+            else -> {
+                if (onDownload != null) {
+                    IconButton(onClick = onDownload) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download",
+                            tint = Color(0xFFB0B8C4)
+                        )
+                    }
+                }
+            }
         }
         IconButton(onClick = onLike) {
             Icon(

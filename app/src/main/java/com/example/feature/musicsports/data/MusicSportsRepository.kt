@@ -53,12 +53,11 @@ class MusicSportsRepository(private val appContext: Context) {
                 prefs.edit().putString("music_home_json", raw.toString()).apply()
                 return@withContext Result.success(parsed to false)
             }
+            return@withContext Result.success(parsed to false)
         }
-        val cached = prefs.getString("music_home_json", null)?.let { runCatching { JSONObject(it) }.getOrNull() }
-        if (cached != null) {
-            return@withContext Result.success(parseMusicHome(cached.optJSONObject("data")) to true)
-        }
-        Result.failure(IllegalStateException("Unable to load Music catalog. Please check your connection."))
+        val errMsg = raw?.optString("error")?.takeIf { it.isNotBlank() }
+            ?: "Unable to load Music catalog from server. Please retry."
+        Result.failure(IllegalStateException(errMsg))
     }
 
     suspend fun searchMusic(query: String): Result<Triple<List<MusicTrack>, List<MusicArtist>, List<MusicAlbum>>> =

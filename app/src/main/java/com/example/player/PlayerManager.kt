@@ -1421,10 +1421,10 @@ class PlayerManager(
         const val TAG = "PlayerManager"
         const val HTTP_CONNECT_TIMEOUT_MS = 8_000
         const val HTTP_READ_TIMEOUT_MS = 15_000
-        const val MIN_BUFFER_MS = 12_000
+        const val MIN_BUFFER_MS = 10_000
         const val MAX_BUFFER_MS = 45_000
-        const val BUFFER_FOR_PLAYBACK_MS = 350
-        const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 750
+        const val BUFFER_FOR_PLAYBACK_MS = 200
+        const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 500
         const val BACK_BUFFER_MS = 10_000
         const val STALL_NO_DATA_SECONDS = PlaybackHealthMonitor.DEFAULT_STALL_NO_PROGRESS_SECONDS
         const val RECENT_TRANSFER_WINDOW_MS = PlaybackHealthMonitor.DEFAULT_RECENT_TRANSFER_WINDOW_MS

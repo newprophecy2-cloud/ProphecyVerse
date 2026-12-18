@@ -645,13 +645,33 @@ class VersionControlManager private constructor(private val context: Context) {
             try {
                 val apkDir = File(context.cacheDir, "updates").apply { if (!exists()) mkdirs() }
                 val targetFile = File(apkDir, "ProphecyVerse_v${expectedConfig.latestVersionName}.apk")
+                val partFile = File(apkDir, "ProphecyVerse_v${expectedConfig.latestVersionName}.apk.part")
                 if (targetFile.exists()) targetFile.delete()
 
-                val request = Request.Builder()
+                val existingBytes = if (partFile.exists() && partFile.length() > 0L) partFile.length() else 0L
+                val requestBuilder = Request.Builder()
                     .url(source.url)
                     .header("User-Agent", "ProphecyVerse/${BuildConfig.VERSION_NAME} (Android)")
-                    .build()
-                httpClient.newCall(request).execute().use { response ->
+                if (existingBytes > 0L) {
+                    requestBuilder.header("Range", "bytes=$existingBytes-")
+                }
+
+                var downloaded = 0L
+                var totalBytes = -1L
+
+                com.example.data.remote.NetworkModule.downloadOkHttpClient.newCall(requestBuilder.build()).execute().use { initialResponse ->
+                    val response = if (initialResponse.code == 416 && existingBytes > 0L) {
+                        initialResponse.close()
+                        partFile.delete()
+                        val retryReq = Request.Builder()
+                            .url(source.url)
+                            .header("User-Agent", "ProphecyVerse/${BuildConfig.VERSION_NAME} (Android)")
+                            .build()
+                        com.example.data.remote.NetworkModule.downloadOkHttpClient.newCall(retryReq).execute()
+                    } else {
+                        initialResponse
+                    }
+
                     if (!response.isSuccessful) {
                         _apkDownloadState.value = ApkDownloadState.Error("Download server returned HTTP ${response.code}.")
                         return@launch
@@ -663,29 +683,48 @@ class VersionControlManager private constructor(private val context: Context) {
                     }
 
                     val body = response.body ?: throw IllegalStateException("Empty download body")
-                    val totalBytes = body.contentLength()
-                    var downloaded = 0L
+                    val isPartial = response.code == 206 && existingBytes > 0L
+                    if (!isPartial && partFile.exists()) {
+                        partFile.delete()
+                    }
+                    val baseOffset = if (isPartial) existingBytes else 0L
+                    val remainingLength = body.contentLength()
+                    totalBytes = if (remainingLength > 0L) baseOffset + remainingLength else -1L
+                    downloaded = baseOffset
+
+                    var lastUiUpdateMs = 0L
                     body.byteStream().use { inputStream ->
-                        FileOutputStream(targetFile).use { outputStream ->
-                            val buffer = ByteArray(16 * 1024)
+                        java.io.BufferedOutputStream(FileOutputStream(partFile, isPartial), 64 * 1024).use { outputStream ->
+                            val buffer = ByteArray(64 * 1024)
                             while (true) {
                                 val read = inputStream.read(buffer)
                                 if (read == -1) break
                                 outputStream.write(buffer, 0, read)
                                 downloaded += read
 
-                                val percent = if (totalBytes > 0) ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100) else 0
-                                _apkDownloadState.value = ApkDownloadState.Downloading(percent, downloaded, totalBytes)
+                                val now = SystemClock.elapsedRealtime()
+                                if (now - lastUiUpdateMs >= 250L) {
+                                    lastUiUpdateMs = now
+                                    val percent = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+                                    _apkDownloadState.value = ApkDownloadState.Downloading(percent, downloaded, totalBytes)
+                                }
                             }
                             outputStream.flush()
                         }
                     }
 
+                    val finalPercent = if (totalBytes > 0L) ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100) else 100
+                    _apkDownloadState.value = ApkDownloadState.Downloading(finalPercent, downloaded, totalBytes)
+
                     if (downloaded <= 0L || (totalBytes > 0L && downloaded < totalBytes)) {
-                        targetFile.delete()
-                        _apkDownloadState.value = ApkDownloadState.Error("Download interrupted (${downloaded}/${totalBytes} bytes). Please retry.")
+                        _apkDownloadState.value = ApkDownloadState.Error("Download interrupted (${downloaded}/${totalBytes} bytes). Tap Retry to resume.")
                         return@launch
                     }
+                }
+
+                if (!partFile.renameTo(targetFile)) {
+                    partFile.copyTo(targetFile, overwrite = true)
+                    partFile.delete()
                 }
 
                 _apkDownloadState.value = ApkDownloadState.Verifying

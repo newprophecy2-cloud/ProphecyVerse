@@ -38,7 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 class DownloadManager private constructor(
     private val context: Context,
     private val database: AppDatabase = AppDatabase.getInstance(context),
-    private val okHttpClient: OkHttpClient = NetworkModule.okHttpClient,
+    private val okHttpClient: OkHttpClient = NetworkModule.downloadOkHttpClient,
     private val publicVideoWriter: PublicVideoStorageWriter = AndroidMediaStoreVideoWriter(context),
     private val entitlementVerifier: suspend (String, String?) -> DownloadDestination = { epId, mType ->
         MembershipRepository.getInstance(context).authorizeDownloadDestination(epId, mType)
@@ -619,10 +619,11 @@ class DownloadManager private constructor(
         }
 
         var currentDownloaded = alreadyDownloaded
-        val buffer = ByteArray(32 * 1024)
+        val buffer = ByteArray(64 * 1024)
         val inputStream = body.byteStream()
 
         var lastDbUpdateTime = System.currentTimeMillis()
+        var lastUiUpdateTime = 0L
         var lastSpeedTime = System.currentTimeMillis()
         var bytesSinceLastSpeed = 0L
         var currentSpeed = 0L
@@ -656,8 +657,11 @@ class DownloadManager private constructor(
                     lastSpeedTime = now
                 }
 
-                // Update live in-memory progress for smooth UI
-                updateLiveProgress(episodeId, currentDownloaded, totalBytes, currentSpeed)
+                // Throttle live in-memory progress updates to ~250ms to avoid UI recomposition overhead
+                if (now - lastUiUpdateTime >= 250L) {
+                    updateLiveProgress(episodeId, currentDownloaded, totalBytes, currentSpeed)
+                    lastUiUpdateTime = now
+                }
 
                 // Periodically update database every 3 seconds
                 if (now - lastDbUpdateTime >= 3000) {
@@ -864,7 +868,7 @@ class DownloadManager private constructor(
             val contentLength = body.contentLength()
             val totalBytes = if (contentLength > 0L) contentLength else 0L
             var currentDownloaded = 0L
-            val buffer = ByteArray(32 * 1024)
+            val buffer = ByteArray(64 * 1024)
             val inputStream = body.byteStream()
             val outputStream = try {
                 publicVideoWriter.openOutputStream(pendingRecord)
@@ -875,6 +879,7 @@ class DownloadManager private constructor(
             }
 
             var lastDbUpdateTime = System.currentTimeMillis()
+            var lastUiUpdateTime = 0L
             var lastSpeedTime = System.currentTimeMillis()
             var bytesSinceLastSpeed = 0L
             var currentSpeed = 0L
@@ -899,13 +904,17 @@ class DownloadManager private constructor(
                         bytesSinceLastSpeed = 0L
                         lastSpeedTime = now
                     }
-                    updateLiveProgress(episodeId, currentDownloaded, totalBytes, currentSpeed)
+                    if (now - lastUiUpdateTime >= 250L) {
+                        updateLiveProgress(episodeId, currentDownloaded, totalBytes, currentSpeed)
+                        lastUiUpdateTime = now
+                    }
                     if (now - lastDbUpdateTime >= 3000L) {
                         downloadDao.updateProgress(episodeId, "DOWNLOADING", currentDownloaded, totalBytes)
                         lastDbUpdateTime = now
                     }
                 }
                 outputStream.flush()
+                updateLiveProgress(episodeId, currentDownloaded, totalBytes, currentSpeed)
             } catch (e: Exception) {
                 try { outputStream.close() } catch (_: Exception) {}
                 try { inputStream.close() } catch (_: Exception) {}
