@@ -131,7 +131,7 @@ jobs:
       - name: Verify CDN APK Download
         run: |
           CDN_URL="https://cdn.prophecyverse.tech/apk/ProphecyVerse-v1.0.2-Codec2.apk"
-          curl -fSL "$CDN_URL" -o "$RUNNER_TEMP/cdn-verify.apk"
+          curl -fSL "${CDN_URL}?verify=${{ github.run_id }}" -o "$RUNNER_TEMP/cdn-verify.apk"
           actual_sha256="$(sha256sum "$RUNNER_TEMP/cdn-verify.apk" | awk '{print $1}')"
           echo "Expected SHA-256: ${{ steps.build.outputs.apk_sha256 }}"
           echo "CDN      SHA-256: $actual_sha256"

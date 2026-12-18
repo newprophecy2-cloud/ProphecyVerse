@@ -269,6 +269,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        com.example.data.cloudflare.PresenceSocketManager.start(applicationContext)
+    }
+
+    override fun onStop() {
+        com.example.data.cloudflare.PresenceSocketManager.stop()
+        super.onStop()
+    }
+
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN &&
             isPlayerActive &&
@@ -326,6 +336,7 @@ class MainActivity : ComponentActivity() {
         }
         com.example.data.firebase.InstallationManager.getInstance(applicationContext).recordHeartbeat()
         com.example.data.firebase.VersionControlManager.getInstance(applicationContext).checkForUpdates()
+        com.example.data.firebase.AppIconManager.getInstance(applicationContext).syncIconConfigAsync()
         com.example.ads.GlobalAdManager.getInstance(applicationContext).onActivityResumed(this, isPlayerActive)
     }
 

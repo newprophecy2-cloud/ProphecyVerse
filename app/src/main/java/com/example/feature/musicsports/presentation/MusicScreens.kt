@@ -662,6 +662,13 @@ fun MusicSectionScreen(
                                 isLiked = true,
                                 onPlay = { vm.playTrackFromList(t, liked) },
                                 onLike = { vm.toggleLike(t) },
+                                downloadState = downloadStates[t.id],
+                                onDownload = if (vm.musicDownloadManager.isTrackDownloadable(t)) {
+                                    { vm.downloadMusicTrack(t) }
+                                } else null,
+                                onPauseDownload = { vm.pauseMusicDownload(t.id) },
+                                onResumeDownload = { vm.resumeMusicDownload(t) },
+                                onDeleteDownload = { vm.deleteDownloadedMusic(t.id) },
                             )
                         }
                     }
@@ -984,6 +991,8 @@ fun MusicNowPlayingScreen(
     val palette = LocalAppThemePalette.current
     val track = state.currentTrack ?: return
     val lyrics by vm.currentLyrics.collectAsState()
+    val downloadStates by vm.musicDownloadStates.collectAsState()
+    val trackDownloadState = downloadStates[track.id]
     var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
 
@@ -1015,6 +1024,35 @@ fun MusicNowPlayingScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Row {
+                    when (trackDownloadState?.status) {
+                        MusicDownloadStatus.DOWNLOADING -> {
+                            IconButton(onClick = { vm.pauseMusicDownload(track.id) }) {
+                                Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = palette.brandBright)
+                            }
+                        }
+                        MusicDownloadStatus.PAUSED -> {
+                            IconButton(onClick = { vm.resumeMusicDownload(track) }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = palette.brandBright)
+                            }
+                        }
+                        MusicDownloadStatus.FAILED -> {
+                            IconButton(onClick = { vm.resumeMusicDownload(track) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = Color(0xFFFF8A80))
+                            }
+                        }
+                        MusicDownloadStatus.COMPLETED -> {
+                            IconButton(onClick = { vm.deleteDownloadedMusic(track.id) }) {
+                                Icon(Icons.Default.DownloadDone, contentDescription = "Downloaded (tap to delete)", tint = palette.brandBright)
+                            }
+                        }
+                        else -> {
+                            if (vm.musicDownloadManager.isTrackDownloadable(track)) {
+                                IconButton(onClick = { vm.downloadMusicTrack(track) }) {
+                                    Icon(Icons.Default.Download, contentDescription = "Download track", tint = Color.White)
+                                }
+                            }
+                        }
+                    }
                     IconButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
                         Icon(Icons.Default.Lyrics, contentDescription = "Lyrics", tint = if (showLyrics) palette.brandBright else Color.White)
                     }

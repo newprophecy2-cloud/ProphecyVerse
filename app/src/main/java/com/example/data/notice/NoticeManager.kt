@@ -33,7 +33,11 @@ data class PublishedNotice(
     val severity: String,
     val priority: Long,
     val actionUrl: String?,
-    val actionLabel: String?
+    val actionLabel: String?,
+    val imageUrl: String? = null,
+    val imageAspectRatio: String = "16:9",
+    val imageFit: String = "cover",
+    val imageMaxHeightDp: Int = 240,
 )
 
 data class NoticeContent(
@@ -52,7 +56,9 @@ internal fun parsePublishedNotice(id: String, data: Map<String, Any?>): Publishe
 
     val title = (data["title"] as? String).orEmpty().trim()
     val message = ((data["message"] as? String) ?: (data["content"] as? String)).orEmpty().trim()
-    if (title.isBlank() && message.isBlank()) return null
+    val imageUrl = ((data["imageUrl"] as? String) ?: (data["image_url"] as? String))
+        ?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+    if (title.isBlank() && message.isBlank() && imageUrl.isNullOrBlank()) return null
 
     val severity = ((data["severity"] as? String) ?: (data["type"] as? String) ?: "info").trim()
     val priority = (data["priority"] as? Number)?.toLong() ?: 0L
@@ -60,8 +66,23 @@ internal fun parsePublishedNotice(id: String, data: Map<String, Any?>): Publishe
         ?.trim()?.takeIf(String::isNotBlank)
     val actionLabel = ((data["actionLabel"] as? String) ?: (data["action_label"] as? String))
         ?.trim()?.takeIf(String::isNotBlank)
+    val aspectRatio = ((data["imageAspectRatio"] as? String) ?: (data["image_aspect_ratio"] as? String) ?: "16:9").trim()
+    val fit = ((data["imageFit"] as? String) ?: (data["image_fit"] as? String) ?: "cover").trim()
+    val maxHeight = ((data["imageMaxHeightDp"] as? Number) ?: (data["image_max_height_dp"] as? Number))?.toInt() ?: 240
 
-    return PublishedNotice(id, title.ifBlank { "Notice" }, message, severity, priority, actionUrl, actionLabel)
+    return PublishedNotice(
+        id = id,
+        title = title.ifBlank { "Notice" },
+        message = message,
+        severity = severity,
+        priority = priority,
+        actionUrl = actionUrl,
+        actionLabel = actionLabel,
+        imageUrl = imageUrl,
+        imageAspectRatio = aspectRatio,
+        imageFit = fit,
+        imageMaxHeightDp = maxHeight.coerceIn(120, 480),
+    )
 }
 
 class NoticeManager private constructor(private val context: Context) {
@@ -135,7 +156,8 @@ class NoticeManager private constructor(private val context: Context) {
                         val id = obj.optString("id")
                         val title = obj.optString("title").trim()
                         val msg = obj.optString("message").trim()
-                        if (title.isBlank() && msg.isBlank()) continue
+                        val imgUrl = obj.optString("image_url").trim().takeIf { it.isNotBlank() && it != "null" }
+                        if (title.isBlank() && msg.isBlank() && imgUrl.isNullOrBlank()) continue
                         notices.add(
                             PublishedNotice(
                                 id = id,
@@ -144,7 +166,11 @@ class NoticeManager private constructor(private val context: Context) {
                                 severity = obj.optString("severity", "info"),
                                 priority = obj.optLong("priority", 0L),
                                 actionUrl = obj.optString("action_url").trim().takeIf { it.isNotBlank() && it != "null" },
-                                actionLabel = obj.optString("action_label").trim().takeIf { it.isNotBlank() && it != "null" }
+                                actionLabel = obj.optString("action_label").trim().takeIf { it.isNotBlank() && it != "null" },
+                                imageUrl = imgUrl,
+                                imageAspectRatio = obj.optString("image_aspect_ratio", "16:9").trim().ifBlank { "16:9" },
+                                imageFit = obj.optString("image_fit", "cover").trim().ifBlank { "cover" },
+                                imageMaxHeightDp = obj.optInt("image_max_height_dp", 240).coerceIn(120, 480)
                             )
                         )
                     }

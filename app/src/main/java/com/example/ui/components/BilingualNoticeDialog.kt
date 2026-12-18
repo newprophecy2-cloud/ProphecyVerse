@@ -7,12 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,12 +39,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import com.example.data.notice.NoticeContent
 import com.example.data.notice.PublishedNotice
 import com.example.ui.theme.AccentCyan
@@ -53,6 +57,7 @@ import com.example.ui.theme.SurfaceVariantDark
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.core.device.LocalIsTvDevice
 
 @Composable
 fun BilingualNoticeDialog(
@@ -65,6 +70,7 @@ fun BilingualNoticeDialog(
 ) {
     if (!isVisible) return
     val scrollState = rememberScrollState()
+    val isTv = LocalIsTvDevice.current
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -76,8 +82,9 @@ fun BilingualNoticeDialog(
     ) {
         Surface(
             modifier = modifier
-                .fillMaxWidth(0.92f)
-                .heightIn(max = 620.dp)
+                .fillMaxWidth(if (isTv) 0.72f else 0.92f)
+                .widthIn(max = if (isTv) 600.dp else 440.dp)
+                .heightIn(max = if (isTv) 660.dp else 620.dp)
                 .testTag("bilingual_notice_dialog"),
             shape = RoundedCornerShape(20.dp),
             color = SurfaceDark,
@@ -198,6 +205,7 @@ private fun NoticeStatusCard(message: String, testTag: String, isError: Boolean)
 
 @Composable
 private fun PublishedNoticeCard(notice: PublishedNotice, onAction: (String) -> Unit) {
+    val isTv = LocalIsTvDevice.current
     Surface(
         modifier = Modifier.fillMaxWidth().testTag("published_notice_${notice.id}"),
         shape = RoundedCornerShape(14.dp),
@@ -216,11 +224,39 @@ private fun PublishedNoticeCard(notice: PublishedNotice, onAction: (String) -> U
                 Spacer(modifier = Modifier.weight(1f))
                 Text("Priority ${notice.priority}", color = TextMuted, fontSize = 10.sp)
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            if (!notice.imageUrl.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                val maxH = (if (isTv) (notice.imageMaxHeightDp * 1.2f) else notice.imageMaxHeightDp.toFloat()).dp
+                val ratioModifier = when (notice.imageAspectRatio.lowercase()) {
+                    "16:9" -> Modifier.fillMaxWidth().aspectRatio(16f / 9f)
+                    "4:3" -> Modifier.fillMaxWidth().aspectRatio(4f / 3f)
+                    "1:1" -> Modifier.fillMaxWidth().aspectRatio(1f)
+                    else -> Modifier.fillMaxWidth()
+                }
+                val scale = if (notice.imageFit.equals("contain", ignoreCase = true)) {
+                    ContentScale.Fit
+                } else {
+                    ContentScale.Crop
+                }
+                Box(
+                    modifier = ratioModifier
+                        .heightIn(max = maxH)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(SurfaceDark)
+                ) {
+                    AsyncImage(
+                        model = notice.imageUrl,
+                        contentDescription = notice.title,
+                        contentScale = scale,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = maxH)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = notice.title,
                 color = TextPrimary,
-                fontSize = 15.sp,
+                fontSize = if (isTv) 16.sp else 15.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.testTag("notice_remote_title_${notice.id}")
             )
@@ -229,7 +265,7 @@ private fun PublishedNoticeCard(notice: PublishedNotice, onAction: (String) -> U
                 Text(
                     text = notice.message,
                     color = TextSecondary,
-                    fontSize = 13.sp,
+                    fontSize = if (isTv) 14.sp else 13.sp,
                     lineHeight = 19.sp,
                     modifier = Modifier.testTag("notice_remote_message_${notice.id}")
                 )
