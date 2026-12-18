@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,7 +85,7 @@ fun AnimeCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
             .testTag("anime_card_${anime.id}")
     ) {
         Box(
@@ -246,7 +247,7 @@ fun MovieBoxRankedPosterCard(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
             .testTag("ranked_card_${anime.id}")
     ) {
         Box(
@@ -376,7 +377,7 @@ fun MovieBoxUnderlineTabBar(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .clickable { onTabSelected(index) }
+                    .tvFocusableClickable { onTabSelected(index) }
                     .padding(vertical = 6.dp, horizontal = 2.dp)
                     .then(itemModifierProvider(index))
             ) {

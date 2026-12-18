@@ -8,6 +8,8 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import com.example.ui.tv.safeOpenExternalUrl
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -237,7 +239,7 @@ fun HomeScreen(
                         .weight(1f)
                         .height(36.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onSearchClick)
+                        .tvFocusableClickable(shape = RoundedCornerShape(18.dp), onClick = onSearchClick)
                         .testTag("home_search_bar")
                 ) {
                     Row(
@@ -884,12 +886,7 @@ fun HeroCarouselBanner(
                     onClick = {
                         val url = slide.slide.clickUrl.trim()
                         if (url.startsWith("https://") || url.startsWith("http://")) {
-                            runCatching {
-                                context.startActivity(
-                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
-                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
+                            safeOpenExternalUrl(context, url)
                         }
                     }
                 )
@@ -1084,7 +1081,7 @@ private fun HeroBannerSlide(
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick),
+            .tvFocusableClickable(onClick = onClick),
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark)

@@ -27,6 +27,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -357,7 +359,8 @@ fun PlayerScreen(
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
-        activity?.requestedOrientation = if (isFullscreen) {
+        val isTv = com.example.core.device.DeviceTypeClassifier.isTv(context)
+        activity?.requestedOrientation = if (isTv || isFullscreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -365,6 +368,7 @@ fun PlayerScreen(
     }
 
     DisposableEffect(Unit) {
+        val isTv = com.example.core.device.DeviceTypeClassifier.isTv(context)
         window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             watchTracker.tickOrFlush(isCurrentlyPlaying = false, forceSync = true)
@@ -377,7 +381,11 @@ fun PlayerScreen(
                 lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 window.attributes = lp
             }
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            activity?.requestedOrientation = if (isTv) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
     }
 
@@ -541,8 +549,88 @@ fun PlayerScreen(
         context.startActivity(Intent.createChooser(intent, "Share title"))
     }
 
+    val isTv = com.example.core.device.LocalIsTvDevice.current
+    val tvKeyModifier = if (isTv) {
+        Modifier
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+            if (keyEvent.nativeKeyEvent.action != android.view.KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+            when (keyEvent.nativeKeyEvent.keyCode) {
+                android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                android.view.KeyEvent.KEYCODE_ENTER -> {
+                    if (!areControlsVisible) {
+                        areControlsVisible = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+                android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    viewModel.playerManager.togglePlayPause()
+                    areControlsVisible = true
+                    true
+                }
+                android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    viewModel.playerManager.seekBy(10_000L)
+                    areControlsVisible = true
+                    true
+                }
+                android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    viewModel.playerManager.seekBy(-10_000L)
+                    areControlsVisible = true
+                    true
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!areControlsVisible) {
+                        viewModel.playerManager.seekBy(-10_000L)
+                        areControlsVisible = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (!areControlsVisible) {
+                        viewModel.playerManager.seekBy(10_000L)
+                        areControlsVisible = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                android.view.KeyEvent.KEYCODE_DPAD_UP,
+                android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (!areControlsVisible) {
+                        areControlsVisible = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                android.view.KeyEvent.KEYCODE_BACK -> {
+                    when {
+                        activeDrawerTab != PlayerDrawerTab.NONE -> {
+                            activeDrawerTab = PlayerDrawerTab.NONE
+                            true
+                        }
+                        areControlsVisible -> {
+                            areControlsVisible = false
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                else -> false
+            }
+        }
+    } else {
+        Modifier
+    }
+
     // Video frame composable shared between Portrait (16:9 top) and Landscape (full viewport)
-    val videoBoxModifier = if (isFullscreen || isInPipMode) {
+    val videoBoxModifier = (if (isFullscreen || isInPipMode) {
         Modifier
             .fillMaxSize()
             .background(Color.Black)
@@ -551,7 +639,7 @@ fun PlayerScreen(
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .background(Color.Black)
-    }
+    }).then(tvKeyModifier)
 
     val videoSurfaceAndHud: @Composable () -> Unit = {
         Box(modifier = videoBoxModifier) {

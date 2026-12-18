@@ -238,24 +238,60 @@ class MainActivity : ComponentActivity() {
             com.example.data.firebase.CloudHistoryRepository.getInstance(applicationContext).pullCloudHistoryAndWatchlist()
         }
 
+        val isTvDevice = com.example.core.device.DeviceTypeClassifier.isTv(applicationContext)
+        requestedOrientation = if (isTvDevice) {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+
         setContent {
             val membershipRepo = remember { com.example.data.membership.MembershipRepository.getInstance(applicationContext) }
             val isGoldenTheme by membershipRepo.goldenThemeActive.collectAsStateWithLifecycle()
             val themeMode by membershipRepo.selectedThemeMode.collectAsStateWithLifecycle()
-            ProphecyVerseTheme(goldenTheme = isGoldenTheme, themeMode = themeMode) {
-                MainAppNav(
-                    isInPipMode = isInPipMode,
-                    notificationRoute = pendingNotificationRoute,
-                    onNotificationRouteConsumed = { pendingNotificationRoute = null },
-                    onEnterPip = { enterPipMode() },
-                    onPlayerStateChanged = { active, playing ->
-                        isPlayerActive = active
-                        isVideoPlaying = playing
-                        updateAutoEnterPip(active && playing)
-                    }
-                )
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.example.core.device.LocalIsTvDevice provides isTvDevice
+            ) {
+                ProphecyVerseTheme(goldenTheme = isGoldenTheme, themeMode = themeMode) {
+                    MainAppNav(
+                        isInPipMode = isInPipMode,
+                        notificationRoute = pendingNotificationRoute,
+                        onNotificationRouteConsumed = { pendingNotificationRoute = null },
+                        onEnterPip = { enterPipMode() },
+                        onPlayerStateChanged = { active, playing ->
+                            isPlayerActive = active
+                            isVideoPlaying = playing
+                            updateAutoEnterPip(active && playing)
+                        }
+                    )
+                }
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+            isPlayerActive &&
+            com.example.core.device.DeviceTypeClassifier.isTv(applicationContext)
+        ) {
+            when (event.keyCode) {
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+                android.view.KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    PipControlDispatcher.togglePlayPause()
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    PipControlDispatcher.forward10()
+                    return true
+                }
+                android.view.KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    PipControlDispatcher.rewind10()
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onNewIntent(intent: android.content.Intent) {
@@ -510,6 +546,7 @@ fun MainAppNav(
         currentRoute?.startsWith("character_profile/") == true
     val shouldShowBottomBar = !isInPipMode && !isPlayerOrDetail
 
+    val isTv = com.example.core.device.LocalIsTvDevice.current
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -517,22 +554,30 @@ fun MainAppNav(
         containerColor = SpaceDark,
         contentWindowInsets = androidx.compose.material3.ScaffoldDefaults.contentWindowInsets,
         bottomBar = {
-            if (shouldShowBottomBar) {
+            if (!isTv && shouldShowBottomBar) {
                 BottomNavBar(navController = navController, currentRoute = currentRoute)
             }
         }
     ) { innerPadding ->
-        NavHost(
-            navController = navController,
-            startDestination = Screen.Home.route,
-            enterTransition = { fadeIn(animationSpec = tween(200)) },
-            exitTransition = { fadeOut(animationSpec = tween(180)) },
-            popEnterTransition = { fadeIn(animationSpec = tween(200)) },
-            popExitTransition = { fadeOut(animationSpec = tween(180)) },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(if (isInPipMode || isPlayerOrDetail) PaddingValues(0.dp) else innerPadding)
-        ) {
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (isTv && shouldShowBottomBar) {
+                com.example.ui.tv.TvNavigationRail(
+                    navController = navController,
+                    currentRoute = currentRoute
+                )
+            }
+            NavHost(
+                navController = navController,
+                startDestination = Screen.Home.route,
+                enterTransition = { fadeIn(animationSpec = tween(200)) },
+                exitTransition = { fadeOut(animationSpec = tween(180)) },
+                popEnterTransition = { fadeIn(animationSpec = tween(200)) },
+                popExitTransition = { fadeOut(animationSpec = tween(180)) },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .padding(if (isInPipMode || isPlayerOrDetail) PaddingValues(0.dp) else innerPadding)
+            ) {
             composable(Screen.Home.route) {
                 val homeViewModel: HomeViewModel = viewModel()
                 HomeScreen(
@@ -862,6 +907,7 @@ fun MainAppNav(
                     }
                 )
             }
+        }
         }
 
         val optionalUpdate = versionState as? com.example.data.firebase.VersionCheckState.OptionalUpdate

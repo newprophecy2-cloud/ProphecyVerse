@@ -246,6 +246,13 @@ class UnityAdsManager(
                             }
                             return
                         }
+                        if (com.example.core.device.DeviceTypeClassifier.isTv(active)) {
+                            if (finished.compareAndSet(false, true)) {
+                                onEvent(placementId, AdFormat.REWARDED, cleanPlacement, AdEventType.FAILED, "TV_UNSUPPORTED", "Mobile rewarded ad skipped on Android TV")
+                                onFailed("Rewarded video ads are not available on Android TV.")
+                            }
+                            return
+                        }
 
                         UnityAds.show(active, cleanPlacement, UnityAdsShowOptions(), object : IUnityAdsShowListener {
                             override fun onUnityAdsShowFailure(
@@ -353,6 +360,10 @@ class UnityAdsManager(
     ) {
         val cleanPlacement = unityPlacementId.trim()
         val activity = currentActivityRef?.get()
+        if (activity != null && com.example.core.device.DeviceTypeClassifier.isTv(activity)) {
+            onContinue()
+            return
+        }
         if (preloadedInterstitialPlacement != cleanPlacement ||
             activity == null || activity.isFinishing || activity.isDestroyed
         ) {
