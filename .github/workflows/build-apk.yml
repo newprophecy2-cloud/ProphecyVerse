@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/libvlc-player-repair
+      - fix/music-icon-release-v3
   workflow_dispatch:
     inputs:
       publish_r2:
@@ -54,6 +55,7 @@ jobs:
           SIGNING_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           SIGNING_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SIGNING_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CI_USE_VERIFIED_DEBUG_KEY: "true"
         run: |
           set -euo pipefail
           signing_count=0
@@ -61,7 +63,17 @@ jobs:
           [[ -n "$SIGNING_STORE_PASSWORD" ]] && signing_count=$((signing_count + 1))
           [[ -n "$SIGNING_KEY_PASSWORD" ]] && signing_count=$((signing_count + 1))
 
-          if [[ "$signing_count" -eq 3 ]]; then
+          if [[ "$CI_USE_VERIFIED_DEBUG_KEY" == "true" ]]; then
+            expected_cert="1292ee05821473245f099cea3ae635541f0ce8ec33a395727b64e619a0f32f0d"
+            key_cert="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | awk -F': ' '/SHA256:/ {print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [[ "$key_cert" != "$expected_cert" ]]; then
+              echo "Committed debug.keystore certificate does not match the verified production certificate." >&2
+              exit 1
+            fi
+            ./gradlew --no-daemon --stacktrace :app:assembleRelease
+            signing_status="signed with verified committed debug keystore"
+            apk_path="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          elif [[ "$signing_count" -eq 3 ]]; then
             key_path="$RUNNER_TEMP/prophecyverse-upload-key.jks"
             printf '%s' "$SIGNING_KEYSTORE_BASE64" | base64 --decode > "$key_path"
             if [[ ! -s "$key_path" ]]; then
@@ -91,7 +103,7 @@ jobs:
           fi
 
           package_line="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk_path" | sed -n '1p')"
-          expected="package: name='com.prophecy.verse' versionCode='2' versionName='1.0.2'"
+          expected="package: name='com.prophecy.verse' versionCode='3' versionName='1.0.3'"
           if [[ "$package_line" != "$expected"* ]]; then
             echo "Generated APK metadata did not match the required package/version." >&2
             echo "Observed: $package_line" >&2
@@ -99,6 +111,11 @@ jobs:
           fi
           if [[ "$signing_status" == signed* ]]; then
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk_path"
+            actual_cert="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk_path" | awk -F': ' '/certificate SHA-256 digest/ {print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+            if [[ "$actual_cert" != "1292ee05821473245f099cea3ae635541f0ce8ec33a395727b64e619a0f32f0d" ]]; then
+              echo "Generated APK certificate does not match the verified production certificate." >&2
+              exit 1
+            fi
           fi
 
           apk_sha256="$(sha256sum "$apk_path" | awk '{print $1}')"
@@ -108,7 +125,7 @@ jobs:
           {
             echo "### Release APK build"
             echo "- Package: \`com.prophecy.verse\`"
-            echo "- Version: \`1.0.2 (2 / Codec2)\`"
+            echo "- Version: \`1.0.3 (3 / Codec2)\`"
             echo "- Signing: $signing_status"
             echo "- APK: \`$apk_path\`"
             echo "- SHA-256: \`$apk_sha256\`"
@@ -117,20 +134,22 @@ jobs:
       - name: Upload APK-only artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ProphecyVerse-v1.0.2-Codec2-APK
+          name: ProphecyVerse-v1.0.3-Codec2-APK
           path: ${{ steps.build.outputs.apk_path }}
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload Release APK to Cloudflare R2
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_r2 == true }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: "95312ac85dee066a389d6297e82a678b"
-        run: npx --yes wrangler r2 object put anime-videos/apk/ProphecyVerse-v1.0.2-Codec2.apk --file="${{ steps.build.outputs.apk_path }}" --content-type=application/vnd.android.package-archive --remote
+        run: npx --yes wrangler r2 object put anime-videos/apk/ProphecyVerse-v1.0.3-Codec2.apk --file="${{ steps.build.outputs.apk_path }}" --content-type=application/vnd.android.package-archive --remote
 
       - name: Verify CDN APK Download
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_r2 == true }}
         run: |
-          CDN_URL="https://cdn.prophecyverse.tech/apk/ProphecyVerse-v1.0.2-Codec2.apk"
+          CDN_URL="https://cdn.prophecyverse.tech/apk/ProphecyVerse-v1.0.3-Codec2.apk"
           curl -fSL "${CDN_URL}?verify=${{ github.run_id }}" -o "$RUNNER_TEMP/cdn-verify.apk"
           actual_sha256="$(sha256sum "$RUNNER_TEMP/cdn-verify.apk" | awk '{print $1}')"
           echo "Expected SHA-256: ${{ steps.build.outputs.apk_sha256 }}"

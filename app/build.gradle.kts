@@ -14,8 +14,8 @@ android {
     applicationId = "com.prophecy.verse"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.0.2"
+    versionCode = 3
+    versionName = "1.0.3"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -53,6 +53,7 @@ android {
       // Keep normal/AI Studio release signing; CI may explicitly request an unsigned release APK
       // when authorized release-signing secrets are not configured.
       signingConfig = if (System.getenv("CI_UNSIGNED_RELEASE") == "true") null
+      else if (System.getenv("CI_USE_VERIFIED_DEBUG_KEY") == "true") signingConfigs.getByName("debugConfig")
       else if (!System.getenv("STORE_PASSWORD").isNullOrBlank()) signingConfigs.getByName("release")
       else signingConfigs.getByName("debugConfig")
     }

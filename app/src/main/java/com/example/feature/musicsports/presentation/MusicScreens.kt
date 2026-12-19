@@ -83,6 +83,11 @@ fun MusicSectionScreen(
             onBack = { vm.closeMusicDetails() },
             onPlayTrack = { t -> vm.playTrackFromList(t, tracks) },
             onToggleLike = { t -> vm.toggleLike(t) },
+            downloadStates = downloadStates,
+            onDownload = { t -> if (vm.musicDownloadManager.isTrackDownloadable(t)) vm.downloadMusicTrack(t) },
+            onPauseDownload = { t -> vm.pauseMusicDownload(t.id) },
+            onResumeDownload = { t -> vm.resumeMusicDownload(t) },
+            onDeleteDownload = { t -> vm.deleteDownloadedMusic(t.id) },
         )
         return
     }
@@ -97,6 +102,11 @@ fun MusicSectionScreen(
             onBack = { vm.closeMusicDetails() },
             onPlayTrack = { t -> vm.playTrackFromList(t, tracks) },
             onToggleLike = { t -> vm.toggleLike(t) },
+            downloadStates = downloadStates,
+            onDownload = { t -> if (vm.musicDownloadManager.isTrackDownloadable(t)) vm.downloadMusicTrack(t) },
+            onPauseDownload = { t -> vm.pauseMusicDownload(t.id) },
+            onResumeDownload = { t -> vm.resumeMusicDownload(t) },
+            onDeleteDownload = { t -> vm.deleteDownloadedMusic(t.id) },
         )
         return
     }
@@ -111,6 +121,11 @@ fun MusicSectionScreen(
             onBack = { vm.closeMusicDetails() },
             onPlayTrack = { t -> vm.playTrackFromList(t, tracks) },
             onToggleLike = { t -> vm.toggleLike(t) },
+            downloadStates = downloadStates,
+            onDownload = { t -> if (vm.musicDownloadManager.isTrackDownloadable(t)) vm.downloadMusicTrack(t) },
+            onPauseDownload = { t -> vm.pauseMusicDownload(t.id) },
+            onResumeDownload = { t -> vm.resumeMusicDownload(t) },
+            onDeleteDownload = { t -> vm.deleteDownloadedMusic(t.id) },
         )
         return
     }
@@ -199,7 +214,15 @@ fun MusicSectionScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(recent, key = { "rec_${it.id}" }) { track ->
-                                        MusicSquareCard(track) { vm.playTrackFromList(track, recent) }
+                                        MusicSquareCard(
+                                            track = track,
+                                            onClick = { vm.playTrackFromList(track, recent) },
+                                            downloadState = downloadStates[track.id],
+                                            onDownload = if (vm.musicDownloadManager.isTrackDownloadable(track)) { { vm.downloadMusicTrack(track) } } else null,
+                                            onPauseDownload = { vm.pauseMusicDownload(track.id) },
+                                            onResumeDownload = { vm.resumeMusicDownload(track) },
+                                            onDeleteDownload = { vm.deleteDownloadedMusic(track.id) },
+                                        )
                                     }
                                 }
                             }
@@ -213,7 +236,15 @@ fun MusicSectionScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(home.trending, key = { "tr_${it.id}" }) { track ->
-                                        MusicSquareCard(track) { vm.playTrackFromList(track, home.trending) }
+                                        MusicSquareCard(
+                                            track = track,
+                                            onClick = { vm.playTrackFromList(track, home.trending) },
+                                            downloadState = downloadStates[track.id],
+                                            onDownload = if (vm.musicDownloadManager.isTrackDownloadable(track)) { { vm.downloadMusicTrack(track) } } else null,
+                                            onPauseDownload = { vm.pauseMusicDownload(track.id) },
+                                            onResumeDownload = { vm.resumeMusicDownload(track) },
+                                            onDeleteDownload = { vm.deleteDownloadedMusic(track.id) },
+                                        )
                                     }
                                 }
                             }
@@ -357,7 +388,15 @@ fun MusicSectionScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(section.tracks, key = { "${section.id}_${it.id}" }) { track ->
-                                    MusicSquareCard(track) { vm.playTrackFromList(track, section.tracks) }
+                                    MusicSquareCard(
+                                        track = track,
+                                        onClick = { vm.playTrackFromList(track, section.tracks) },
+                                        downloadState = downloadStates[track.id],
+                                        onDownload = if (vm.musicDownloadManager.isTrackDownloadable(track)) { { vm.downloadMusicTrack(track) } } else null,
+                                        onPauseDownload = { vm.pauseMusicDownload(track.id) },
+                                        onResumeDownload = { vm.resumeMusicDownload(track) },
+                                        onDeleteDownload = { vm.deleteDownloadedMusic(track.id) },
+                                    )
                                 }
                             }
                         }
@@ -691,7 +730,15 @@ private fun MusicSectionHeader(title: String) {
 }
 
 @Composable
-private fun MusicSquareCard(track: MusicTrack, onClick: () -> Unit) {
+private fun MusicSquareCard(
+    track: MusicTrack,
+    onClick: () -> Unit,
+    downloadState: MusicDownloadState? = null,
+    onDownload: (() -> Unit)? = null,
+    onPauseDownload: (() -> Unit)? = null,
+    onResumeDownload: (() -> Unit)? = null,
+    onDeleteDownload: (() -> Unit)? = null,
+) {
     val palette = LocalAppThemePalette.current
     Column(
         modifier = Modifier
@@ -713,6 +760,28 @@ private fun MusicSquareCard(track: MusicTrack, onClick: () -> Unit) {
                 PlaybackCapabilityType.PREVIEW_ONLY -> "30s"
                 PlaybackCapabilityType.UNAVAILABLE -> "N/A"
                 else -> null
+            }
+            when (downloadState?.status) {
+                MusicDownloadStatus.DOWNLOADING -> IconButton(
+                    onClick = { onPauseDownload?.invoke() },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) { Icon(Icons.Default.Pause, contentDescription = "Pause download", tint = Color.White) }
+                MusicDownloadStatus.PAUSED -> IconButton(
+                    onClick = { onResumeDownload?.invoke() },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) { Icon(Icons.Default.PlayArrow, contentDescription = "Resume download", tint = Color.White) }
+                MusicDownloadStatus.FAILED -> IconButton(
+                    onClick = { (onResumeDownload ?: onDownload)?.invoke() },
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) { Icon(Icons.Default.Refresh, contentDescription = "Retry download", tint = Color.White) }
+                MusicDownloadStatus.COMPLETED -> if (onDeleteDownload != null) IconButton(
+                    onClick = onDeleteDownload,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) { Icon(Icons.Default.Delete, contentDescription = "Delete download", tint = Color.White) }
+                else -> if (onDownload != null) IconButton(
+                    onClick = onDownload,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) { Icon(Icons.Default.Download, contentDescription = "Download", tint = Color.White) }
             }
             if (badge != null) {
                 Surface(
@@ -889,6 +958,11 @@ private fun MusicCollectionDetailView(
     onBack: () -> Unit,
     onPlayTrack: (MusicTrack) -> Unit,
     onToggleLike: (MusicTrack) -> Unit,
+    downloadStates: Map<String, MusicDownloadState> = emptyMap(),
+    onDownload: ((MusicTrack) -> Unit)? = null,
+    onPauseDownload: ((MusicTrack) -> Unit)? = null,
+    onResumeDownload: ((MusicTrack) -> Unit)? = null,
+    onDeleteDownload: ((MusicTrack) -> Unit)? = null,
 ) {
     val palette = LocalAppThemePalette.current
     LazyColumn(
@@ -927,6 +1001,11 @@ private fun MusicCollectionDetailView(
                 isLiked = likedIds.contains(t.id),
                 onPlay = { onPlayTrack(t) },
                 onLike = { onToggleLike(t) },
+                downloadState = downloadStates[t.id],
+                onDownload = onDownload?.let { callback -> { callback(t) } },
+                onPauseDownload = onPauseDownload?.let { callback -> { callback(t) } },
+                onResumeDownload = onResumeDownload?.let { callback -> { callback(t) } },
+                onDeleteDownload = onDeleteDownload?.let { callback -> { callback(t) } },
             )
         }
     }
