@@ -4,7 +4,7 @@ on:
   push:
     branches:
       - feature/libvlc-player-repair
-      - fix/music-icon-release-v3
+      - prophecyverse-apk-v3-fix
   workflow_dispatch:
     inputs:
       publish_r2:
