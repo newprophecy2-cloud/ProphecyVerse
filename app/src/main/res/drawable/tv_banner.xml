@@ -7,20 +7,20 @@
                 android:height="180dp" />
             <gradient
                 android:angle="135"
-                android:startColor="#0E2D1E"
-                android:centerColor="#101114"
-                android:endColor="#1C1E21" />
+                android:startColor="#1E0608"
+                android:centerColor="#000000"
+                android:endColor="#121214" />
             <stroke
                 android:width="2dp"
-                android:color="#10A84D" />
+                android:color="#E50914" />
         </shape>
     </item>
     <item
-        android:width="112dp"
-        android:height="112dp"
+        android:width="128dp"
+        android:height="128dp"
         android:gravity="center">
         <bitmap
             android:gravity="center"
-            android:src="@drawable/ic_launcher_foreground" />
+            android:src="@mipmap/ic_launcher_foreground" />
     </item>
 </layer-list>

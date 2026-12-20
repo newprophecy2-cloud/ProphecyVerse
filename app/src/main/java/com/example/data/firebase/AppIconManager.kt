@@ -67,9 +67,9 @@ class AppIconManager private constructor(context: Context) {
     }
 
     internal fun shouldUseNewLogoAlias(config: RemoteAppIconConfig): Boolean {
-        val preset = config.activePreset.lowercase()
-        if (preset == "new_logo") return true
-        if (preset == "custom" && config.iconUrl.isNotBlank()) return true
+        // The default launcher resources (@mipmap/ic_launcher and @mipmap/ic_launcher_round)
+        // now embed the current red Prophecy Verse logo directly. Never switch away from
+        // MainActivityDefault to avoid launcher icon regressions or duplicate/stale aliases.
         return false
     }
 
@@ -79,45 +79,25 @@ class AppIconManager private constructor(context: Context) {
         val defaultAlias = ComponentName(pkg, ALIAS_DEFAULT)
         val newLogoAlias = ComponentName(pkg, ALIAS_NEW_LOGO)
 
-        val useNewLogo = shouldUseNewLogoAlias(config)
-        val desiredDefaultState = if (useNewLogo) {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        }
-        val desiredNewState = if (useNewLogo) {
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        } else {
-            PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        }
-
         runCatching {
             val curDefault = pm.getComponentEnabledSetting(defaultAlias)
             val curNew = pm.getComponentEnabledSetting(newLogoAlias)
-            if (useNewLogo) {
-                if (curNew != desiredNewState) {
-                    pm.setComponentEnabledSetting(newLogoAlias, desiredNewState, PackageManager.DONT_KILL_APP)
-                }
-                if (curDefault != desiredDefaultState) {
-                    pm.setComponentEnabledSetting(defaultAlias, desiredDefaultState, PackageManager.DONT_KILL_APP)
-                }
-            } else {
-                if (curDefault != desiredDefaultState) {
-                    pm.setComponentEnabledSetting(defaultAlias, desiredDefaultState, PackageManager.DONT_KILL_APP)
-                }
-                if (curNew != desiredNewState) {
-                    pm.setComponentEnabledSetting(newLogoAlias, desiredNewState, PackageManager.DONT_KILL_APP)
-                }
-            }
-        }.onFailure { err ->
-            Log.w(TAG, "Launcher alias switch failed; restoring default alias", err)
-            runCatching {
+            if (curDefault != PackageManager.COMPONENT_ENABLED_STATE_ENABLED) {
                 pm.setComponentEnabledSetting(
                     defaultAlias,
                     PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
                     PackageManager.DONT_KILL_APP
                 )
             }
+            if (curNew != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                pm.setComponentEnabledSetting(
+                    newLogoAlias,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Failed to enforce default launcher alias", err)
         }
     }
 
