@@ -44,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.TabRowDefaults
@@ -437,6 +438,33 @@ fun AccountDialog(
                                     color = TextSecondary,
                                     fontSize = 12.sp
                                 )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Surface(
+                                    color = Color(0xFF2B1F09),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = Color(0xFFFBBF24),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            "Check your Gmail Spam folder if you don't receive the verification code in your Inbox.",
+                                            color = Color(0xFFFDE68A),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(12.dp))
                                 OutlinedTextField(
                                     value = otpCode,
@@ -570,13 +598,21 @@ fun AccountDialog(
                                         isLoading = true
                                         errorMessage = null
                                         scope.launch {
-                                            val res = authManager.startGoogleRegistration(gToken, password, confirmPassword, step.displayName)
+                                            val res = authManager.completeGoogleRegistration(gToken, password, confirmPassword, step.displayName)
                                             isLoading = false
                                             if (res.isSuccess) {
-                                                activeOtpChallenge = res.getOrNull()
-                                                otpCode = ""
-                                                resendCountdown = 60
-                                                flowStep = AuthFlowStep.GOOGLE_REG_OTP
+                                                when (val out = res.getOrNull()) {
+                                                    is AuthManager.GoogleRegisterOutcome.Authenticated -> {
+                                                        completeAuthenticationSuccess("Google account created & signed in!")
+                                                    }
+                                                    is AuthManager.GoogleRegisterOutcome.OtpRequired -> {
+                                                        activeOtpChallenge = out.challenge
+                                                        otpCode = ""
+                                                        resendCountdown = 60
+                                                        flowStep = AuthFlowStep.GOOGLE_REG_OTP
+                                                    }
+                                                    null -> errorMessage = "Unexpected sign-up response."
+                                                }
                                             } else {
                                                 errorMessage = res.exceptionOrNull()?.localizedMessage
                                             }
@@ -588,7 +624,7 @@ fun AccountDialog(
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     if (isLoading) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White)
-                                    else Text("Continue & Send OTP", color = Color.White, fontWeight = FontWeight.Bold)
+                                    else Text("Create Account & Sign In", color = Color.White, fontWeight = FontWeight.Bold)
                                 }
                                 TextButton(onClick = { flowStep = AuthFlowStep.CREDENTIALS; errorMessage = null }) {
                                     Text("Back", color = TextSecondary, fontSize = 12.sp)
@@ -995,6 +1031,21 @@ fun AccountDialog(
                         }
                         2 -> {
                             Text("Enter the 6-digit code sent to $resetEmail (expires in 10 minutes):", color = TextSecondary, fontSize = 12.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                color = Color(0xFF2B1F09),
+                                shape = RoundedCornerShape(8.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Check your Gmail Spam folder if you don't receive the verification code in your Inbox.",
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = resetOtp,

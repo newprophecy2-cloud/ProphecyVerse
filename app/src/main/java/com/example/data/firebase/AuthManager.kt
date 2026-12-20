@@ -531,35 +531,61 @@ class AuthManager private constructor(private val context: Context) {
         }
     }
 
-    suspend fun startGoogleRegistration(
+    sealed class GoogleRegisterOutcome {
+        data class Authenticated(val user: AppUser) : GoogleRegisterOutcome()
+        data class OtpRequired(val challenge: OtpChallengeInfo) : GoogleRegisterOutcome()
+    }
+
+    suspend fun completeGoogleRegistration(
         googleToken: String,
         password: String,
         confirmPassword: String,
         displayName: String? = null
-    ): Result<OtpChallengeInfo> {
+    ): Result<GoogleRegisterOutcome> {
         return try {
             val guestUid = CloudflareApiClient.getUid(context)?.takeIf { it.startsWith("guest_") }
             val body = JSONObject().apply {
                 put("googleToken", googleToken)
                 put("password", password)
                 put("confirmPassword", confirmPassword)
+                put("deviceId", InstallationManager.getInstance(context).installationId)
                 if (!displayName.isNullOrBlank()) put("displayName", displayName.trim())
                 if (!guestUid.isNullOrBlank()) put("guestUid", guestUid)
             }
             val res = CloudflareApiClient.post(context, "/v1/auth/google/register/start", body, authenticated = false)
             if (!res.optBoolean("ok", false)) {
-                return Result.failure(IllegalStateException(res.optString("error", "Unable to start Google registration.")))
+                return Result.failure(IllegalStateException(res.optString("error", "Unable to complete Google sign-up.")))
+            }
+            if (res.optString("status") == "AUTHENTICATED" && res.optString("token").isNotBlank()) {
+                val userRes = applyAuthenticatedResponse(res, res.optString("email"))
+                return userRes.map { GoogleRegisterOutcome.Authenticated(it) }
             }
             Result.success(
-                OtpChallengeInfo(
-                    challengeId = res.optString("challengeId"),
-                    email = res.optString("email"),
-                    expiresInSec = res.optInt("expiresInSec", 600),
-                    resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                GoogleRegisterOutcome.OtpRequired(
+                    OtpChallengeInfo(
+                        challengeId = res.optString("challengeId"),
+                        email = res.optString("email"),
+                        expiresInSec = res.optInt("expiresInSec", 600),
+                        resendCooldownSec = res.optInt("resendCooldownSec", 60)
+                    )
                 )
             )
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun startGoogleRegistration(
+        googleToken: String,
+        password: String,
+        confirmPassword: String,
+        displayName: String? = null
+    ): Result<OtpChallengeInfo> {
+        return when (val out = completeGoogleRegistration(googleToken, password, confirmPassword, displayName).getOrElse {
+            return Result.failure(it)
+        }) {
+            is GoogleRegisterOutcome.OtpRequired -> Result.success(out.challenge)
+            is GoogleRegisterOutcome.Authenticated -> Result.failure(IllegalStateException("Google account created without OTP."))
         }
     }
 
