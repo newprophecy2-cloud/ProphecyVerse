@@ -126,6 +126,8 @@ fun ProfileScreen(
     onNavigateToPartners: () -> Unit = {},
     onNavigateToDeviceManagement: () -> Unit = {},
     onNavigateToNpVipGallery: () -> Unit = {},
+    onNavigateToTasks: () -> Unit = {},
+    onNavigateToSupport: () -> Unit = {},
     onPlayHistoryItem: (animeId: String, episodeId: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
@@ -638,6 +640,18 @@ fun ProfileScreen(
                         title = "PV Wallet & Daily Rewards",
                         subtitle = "Balance: ${pvWallet.currentBalance} PV Coins",
                         onClick = onNavigateToPvWallet
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Default.ConfirmationNumber,
+                        title = "Tasks & Rewards",
+                        subtitle = "Complete daily & weekly tasks to earn PV Coins",
+                        onClick = onNavigateToTasks
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Default.ConfirmationNumber,
+                        title = "Contact Support",
+                        subtitle = "Chat on Telegram Bot or report a bug",
+                        onClick = onNavigateToSupport
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.ConfirmationNumber,

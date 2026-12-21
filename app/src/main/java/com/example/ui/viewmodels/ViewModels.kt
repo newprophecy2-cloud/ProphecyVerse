@@ -162,7 +162,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     _webSeries.value = emptyList()
                     _kdramas.value = emptyList()
                     val firstErr = tabs.failedTabs.firstNotNullOfOrNull { it.error }
-                        ?: com.example.data.remote.moviebox.MovieBoxHomeError("MovieBox server temporarily unavailable.", "HTTP_503", 503)
+                        ?: com.example.data.remote.moviebox.MovieBoxHomeError("Content temporarily unavailable.", "HTTP_503", 503)
                     _errorMessage.value = firstErr.message
                     _errorDebugCode.value = firstErr.debugCode
                 } else if (tabs.allEmptySuccess) {

@@ -605,6 +605,10 @@ fun MainAppNav(
                             launchSingleTop = true
                             restoreState = true
                         }
+                    },
+                    onOpenTvChannels = { navController.navigate(Screen.TvChannels.route) },
+                    onOpenTvPlayer = { channelId ->
+                        navController.navigate(Screen.TvPlayer.createRoute(channelId))
                     }
                 )
             }
@@ -802,9 +806,44 @@ fun MainAppNav(
                     },
                     onNavigateToDeviceManagement = { navController.navigate(Screen.DeviceManagement.route) },
                     onNavigateToNpVipGallery = { navController.navigate(Screen.NpVipGallery.route) },
+                    onNavigateToTasks = { navController.navigate(Screen.Tasks.route) },
+                    onNavigateToSupport = { navController.navigate(Screen.ContactSupport.route) },
                     onPlayHistoryItem = { aId, eId ->
                         navigateToWatch(aId, eId)
                     }
+                )
+            }
+
+            composable(Screen.TvChannels.route) {
+                com.example.feature.tv.TvChannelsScreen(
+                    onBack = { navController.popBackStack() },
+                    onChannelClick = { ch ->
+                        navController.navigate(Screen.TvPlayer.createRoute(ch.id))
+                    }
+                )
+            }
+
+            composable(
+                route = Screen.TvPlayer.route,
+                arguments = listOf(navArgument("channelId") { type = NavType.StringType })
+            ) { entry ->
+                val chId = android.net.Uri.decode(entry.arguments?.getString("channelId").orEmpty())
+                com.example.feature.tv.TvPlayerScreen(
+                    channelId = chId,
+                    onBack = { navController.popBackStack() }
+                )
+            }
+
+            composable(Screen.Tasks.route) {
+                com.example.feature.tasks.TasksScreen(
+                    onBack = { navController.popBackStack() },
+                    onNavigateToLogin = { navController.navigate(Screen.Profile.route) }
+                )
+            }
+
+            composable(Screen.ContactSupport.route) {
+                com.example.feature.tasks.ContactSupportScreen(
+                    onBack = { navController.popBackStack() }
                 )
             }
 

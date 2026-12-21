@@ -592,7 +592,7 @@ class AnimeRepository(
         val res = executeMovieBoxHomeTabs(force)
         return if (res.tabsResult.allFailed) {
             val firstErr = res.tabsResult.failedTabs.firstNotNullOfOrNull { it.error }
-                ?: MovieBoxHomeError("MovieBox server temporarily unavailable.", "HTTP_503", 503)
+                ?: MovieBoxHomeError("Content temporarily unavailable.", "HTTP_503", 503)
             Result.failure(IllegalStateException("${firstErr.message} (${firstErr.debugCode})"))
         } else {
             Result.success(Unit)

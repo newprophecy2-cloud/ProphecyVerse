@@ -21,6 +21,12 @@ sealed class Screen(val route: String, val title: String) {
     data object RedeemStore : Screen("redeem_store", "Redeem Store")
     data object DeviceManagement : Screen("device_management", "Devices")
     data object NpVipGallery : Screen("np_vip_gallery", "NP-VIP Gallery")
+    data object TvChannels : Screen("tv_channels", "Live TV Channels")
+    data object TvPlayer : Screen("tv_player/{channelId}", "Live TV Player") {
+        fun createRoute(channelId: String): String = "tv_player/${android.net.Uri.encode(channelId)}"
+    }
+    data object Tasks : Screen("tasks", "Tasks & Rewards")
+    data object ContactSupport : Screen("contact_support", "Contact Support")
 
     data object OriginalDetail : Screen("original_detail/{productionId}", "Original Detail") {
         fun createRoute(productionId: String): String = "original_detail/${android.net.Uri.encode(productionId)}"

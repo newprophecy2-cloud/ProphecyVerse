@@ -106,9 +106,26 @@ fun HomeScreen(
     viewModel: HomeViewModel,
     onAnimeClick: (String) -> Unit,
     onPlayHistoryClick: (String, String) -> Unit,
-    onSearchClick: () -> Unit = {}
+    onSearchClick: () -> Unit = {},
+    onOpenTvChannels: () -> Unit = {},
+    onOpenTvPlayer: (String) -> Unit = {}
 ) {
     val listState = rememberLazyListState()
+    val tvContext = androidx.compose.ui.platform.LocalContext.current
+    var tvChannels by remember { mutableStateOf<List<com.example.feature.tv.TvChannel>>(emptyList()) }
+    var tvLoading by remember { mutableStateOf(true) }
+
+    LaunchedEffect(Unit) {
+        tvLoading = true
+        com.example.feature.tv.TvRepository.fetchGroupedChannels(tvContext)
+            .onSuccess { data ->
+                tvChannels = data.trending.ifEmpty { data.latest }.take(20)
+                tvLoading = false
+            }
+            .onFailure {
+                tvLoading = false
+            }
+    }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.checkAndRefreshOnResume()
@@ -480,13 +497,13 @@ fun HomeScreen(
                                         verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Text(
-                                            text = "Unable to load MovieBox Home",
+                                            text = "Unable to load Home",
                                             color = Color.White,
                                             fontSize = 16.sp,
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = errorMessage ?: "MovieBox server temporarily unavailable.",
+                                            text = errorMessage ?: "Content temporarily unavailable. Please try again.",
                                             color = TextSecondary,
                                             fontSize = 13.sp
                                         )
@@ -581,6 +598,18 @@ fun HomeScreen(
                                 HeroCarouselBanner(
                                     items = heroItems,
                                     onItemClick = onAnimeClick
+                                )
+                            }
+                        }
+
+                        // Circular Live TV Channels Carousel directly below Hero Banner
+                        if (tvLoading || tvChannels.isNotEmpty()) {
+                            item(key = "tv_channels_carousel") {
+                                com.example.feature.tv.TvCircularCarouselSection(
+                                    channels = tvChannels,
+                                    isLoading = tvLoading,
+                                    onChannelClick = { ch -> onOpenTvPlayer(ch.id) },
+                                    onSeeAllClick = onOpenTvChannels
                                 )
                             }
                         }

@@ -75,8 +75,8 @@ object MovieBoxHomeErrorMapper {
         403 -> MovieBoxHomeError("Access forbidden.", "HTTP_403", 403)
         404 -> MovieBoxHomeError("Requested resource not found.", "HTTP_404", 404)
         429 -> MovieBoxHomeError("Too many requests. Try again later.", "HTTP_429", 429)
-        in 500..599 -> MovieBoxHomeError("MovieBox server temporarily unavailable.", "HTTP_$statusCode", statusCode)
-        else -> MovieBoxHomeError("MovieBox request failed (HTTP $statusCode).", "HTTP_$statusCode", statusCode)
+        in 500..599 -> MovieBoxHomeError("Content temporarily unavailable. Please try again.", "HTTP_$statusCode", statusCode)
+        else -> MovieBoxHomeError("Unable to load content (HTTP $statusCode).", "HTTP_$statusCode", statusCode)
     }
 
     fun mapException(throwable: Throwable, hasInternet: Boolean = true): MovieBoxHomeError {
@@ -138,15 +138,15 @@ object MovieBoxHomeErrorMapper {
             throwable is MovieBoxScraperException.MissingToken ->
                 MovieBoxHomeError("Authentication required.", "MISSING_TOKEN", 401)
             throwable is MovieBoxScraperException.ParseError ->
-                MovieBoxHomeError("Invalid MovieBox response.", "PARSE_ERROR")
+                MovieBoxHomeError("Unable to load content details.", "PARSE_ERROR")
             throwable is MovieBoxScraperException.HostsExhausted ->
-                MovieBoxHomeError("MovieBox server temporarily unavailable.", "HOSTS_EXHAUSTED", 503)
+                MovieBoxHomeError("Content temporarily unavailable. Please try again.", "HOSTS_EXHAUSTED", 503)
             else -> {
                 val safeClass = (throwable::class.simpleName ?: "ERROR")
                     .replace(Regex("[^A-Za-z0-9_]"), "_")
                     .uppercase()
                     .take(32)
-                MovieBoxHomeError("MovieBox server temporarily unavailable.", safeClass)
+                MovieBoxHomeError("Content temporarily unavailable. Please try again.", safeClass)
             }
         }
     }

@@ -104,7 +104,7 @@ class MovieBoxProphecyApiService(
         val nonMovies = dtos.filterNot { it.mediaType.equals("movie", ignoreCase = true) }
 
         val trending = dtos.take(20)
-        val seasonal = nonMovies.take(20).ifEmpty { dtos.drop(5).take(20) }
+        val seasonal = nonMovies.take(20)
         val popular = buildBalancedPopularList(dtos)
         return V3HomeSectionsDto(
             trending = trending,
@@ -118,7 +118,7 @@ class MovieBoxProphecyApiService(
         val tabsResult = fetchHomeTabs()
         if (tabsResult.allFailed) {
             val firstErr = tabsResult.failedTabs.firstNotNullOfOrNull { it.error }
-                ?: MovieBoxHomeError("MovieBox server temporarily unavailable.", "HTTP_503", 503)
+                ?: MovieBoxHomeError("Content temporarily unavailable.", "HTTP_503", 503)
             return errorResponse(firstErr.statusCode ?: 503, "${firstErr.message} [${firstErr.debugCode}]")
         }
 

@@ -62,13 +62,13 @@ object V3ErrorMapper {
         failure.code == "SESSION_REQUIRED" || failure.code == "SESSION_INVALID" || failure.code == "SESSION_EXPIRED" ->
             "Your browsing session expired. Refreshing results..."
         failure.httpStatus == 403 || failure.code == "ACCESS_DENIED" ->
-            "Source access was denied by the upstream provider (HTTP 403)."
+            "Content access is currently restricted (HTTP 403)."
         failure.httpStatus == 404 || failure.code == "NOT_FOUND" || failure.code == "EPISODE_NOT_FOUND" ->
-            "This title or episode is not available on MovieBox."
+            "This title or episode is currently unavailable."
         failure.httpStatus == 429 ->
             "Too many requests right now. Please try again in a moment."
         failure.httpStatus != null && failure.httpStatus >= 500 ->
-            "MovieBox provider is temporarily unavailable (HTTP ${failure.httpStatus})."
+            "Content temporarily unavailable. Please try again."
         failure.httpStatus == null ->
             "Network unavailable. Check your connection and retry."
         else -> failure.message
