@@ -84,8 +84,35 @@ class MovieBoxProphecyApiService(
             }
         }
         val outcomes = linkedMapOf<String, MovieBoxTabOutcome>()
+        val animeDeferred = async {
+            try {
+                val searchPayload = client.search(keyword = "Anime", page = 1, perPage = 24, subjectType = 0)
+                val dataMap = searchPayload["data"] as? Map<*, *>
+                val rawItems = (dataMap?.get("items") as? List<*>)?.filterIsInstance<Map<String, Any?>>().orEmpty()
+                rawItems.mapNotNull { MovieBoxAdapter.parseSubjectToCatalogItem(it, groupTitle = "Anime") }
+                    .filter { item ->
+                        val gLower = item.genres.joinToString(",").lowercase(Locale.ROOT)
+                        val cLower = (item.countryName ?: "").lowercase(Locale.ROOT)
+                        item.mediaType.equals("anime", ignoreCase = true) ||
+                            gLower.contains("anime") ||
+                            (gLower.contains("animation") && cLower.contains("japan"))
+                    }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
         for ((tab, deferred) in calls) {
             outcomes[tab] = deferred.await()
+        }
+        val extraAnime = animeDeferred.await()
+        if (extraAnime.isNotEmpty()) {
+            val baseTab1 = outcomes["1"]
+            if (baseTab1 != null) {
+                val mergedTab1 = (baseTab1.items + extraAnime).distinctBy { it.subjectId }
+                outcomes["1"] = baseTab1.copy(items = mergedTab1, isEmptySuccess = mergedTab1.isEmpty())
+            }
         }
         MovieBoxHomeTabsResult(outcomes)
     }

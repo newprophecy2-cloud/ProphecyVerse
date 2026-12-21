@@ -73,6 +73,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _kdramas = MutableStateFlow<List<AnimeEntry>>(emptyList())
     val kdramas: StateFlow<List<AnimeEntry>> = _kdramas.asStateFlow()
 
+    private val _animes = MutableStateFlow<List<AnimeEntry>>(emptyList())
+    val animes: StateFlow<List<AnimeEntry>> = _animes.asStateFlow()
+
     private val _movies = MutableStateFlow<List<AnimeEntry>>(emptyList())
     val movies: StateFlow<List<AnimeEntry>> = _movies.asStateFlow()
 
@@ -161,6 +164,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     _movies.value = emptyList()
                     _webSeries.value = emptyList()
                     _kdramas.value = emptyList()
+                    _animes.value = emptyList()
                     val firstErr = tabs.failedTabs.firstNotNullOfOrNull { it.error }
                         ?: com.example.data.remote.moviebox.MovieBoxHomeError("Content temporarily unavailable.", "HTTP_503", 503)
                     _errorMessage.value = firstErr.message
@@ -172,6 +176,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     _movies.value = emptyList()
                     _webSeries.value = emptyList()
                     _kdramas.value = emptyList()
+                    _animes.value = emptyList()
                     _errorMessage.value = null
                     _errorDebugCode.value = null
                 } else {
@@ -181,6 +186,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     _movies.value = res.movies
                     _webSeries.value = res.webSeries
                     _kdramas.value = res.kdramas
+                    _animes.value = res.animes
                     _errorMessage.value = null
                     _errorDebugCode.value = null
                 }

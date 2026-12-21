@@ -39,10 +39,12 @@ import androidx.compose.material.icons.filled.ConfirmationNumber
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Sync
@@ -614,13 +616,21 @@ fun ProfileScreen(
             }
         }
 
-        // Additive Membership & PV Coins Entry Section (MovieBox Clean List)
+        // SECTION 1: Rewards & Membership
         item {
             val effTier = entitlement.effectiveTier()
             val palette = com.example.ui.theme.LocalAppThemePalette.current
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "REWARDS & MEMBERSHIP",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = SurfaceDark,
                 border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier
@@ -633,25 +643,24 @@ fun ProfileScreen(
                         icon = Icons.Default.WorkspacePremium,
                         title = "Premium Center",
                         subtitle = "Tier: ${effTier.displayLabel} • Status: ${entitlement.effectiveStatus().displayLabel}",
+                        badgeText = if (effTier.displayLabel == "Normal") "UPGRADE" else effTier.displayLabel,
+                        isHighlighted = true,
                         onClick = onNavigateToPremiumCenter
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.MonetizationOn,
                         title = "PV Wallet & Daily Rewards",
                         subtitle = "Balance: ${pvWallet.currentBalance} PV Coins",
+                        badgeText = "${pvWallet.currentBalance} PV",
+                        isHighlighted = true,
                         onClick = onNavigateToPvWallet
                     )
                     ProfileMenuRow(
-                        icon = Icons.Default.ConfirmationNumber,
+                        icon = Icons.Default.Star,
                         title = "Tasks & Rewards",
-                        subtitle = "Complete daily & weekly tasks to earn PV Coins",
+                        subtitle = "Complete admin-published tasks to earn PV Coins",
+                        isHighlighted = true,
                         onClick = onNavigateToTasks
-                    )
-                    ProfileMenuRow(
-                        icon = Icons.Default.ConfirmationNumber,
-                        title = "Contact Support",
-                        subtitle = "Chat on Telegram Bot or report a bug",
-                        onClick = onNavigateToSupport
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.ConfirmationNumber,
@@ -660,22 +669,10 @@ fun ProfileScreen(
                         onClick = onNavigateToRedeemCenter
                     )
                     ProfileMenuRow(
-                        icon = Icons.Default.ConfirmationNumber,
-                        title = "Are You Need Redeem Code?",
-                        subtitle = "Explore official partners to get redeem codes",
-                        onClick = onNavigateToPartners
-                    )
-                    ProfileMenuRow(
                         icon = Icons.Default.Storefront,
                         title = "Redeem Store",
                         subtitle = "Spend PV Coins on rewards",
                         onClick = onNavigateToRedeemStore
-                    )
-                    ProfileMenuRow(
-                        icon = Icons.Default.Devices,
-                        title = "Login & Devices",
-                        subtitle = "Active sessions & login history",
-                        onClick = onNavigateToDeviceManagement
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.Collections,
@@ -688,13 +685,22 @@ fun ProfileScreen(
             }
         }
 
-        // MovieBox Clean Navigation List Rows
+        // SECTION 2: Library & Offline
         item {
-            Spacer(modifier = Modifier.height(12.dp))
+            val palette = com.example.ui.theme.LocalAppThemePalette.current
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "LIBRARY & OFFLINE",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
             Surface(
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(14.dp),
                 color = SurfaceDark,
-                border = BorderStroke(1.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
+                border = BorderStroke(1.dp, palette.border),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
@@ -706,7 +712,7 @@ fun ProfileScreen(
                         subtitle = when {
                             isGuestAccount -> "Locked • Sign in & Premium required"
                             !canUsePremium -> "Locked • Premium / NP-VIP required"
-                            else -> "Offline movies & episodes"
+                            else -> "Offline movies, episodes & music"
                         },
                         onClick = {
                             if (isGuestAccount) {
@@ -744,8 +750,52 @@ fun ProfileScreen(
                     ProfileMenuRow(
                         icon = Icons.Default.Bookmark,
                         title = "My List & Favorites",
-                        subtitle = "${watchlist.size} saved",
-                        onClick = onNavigateToLibrary
+                        subtitle = "${watchlist.size} saved titles",
+                        onClick = onNavigateToLibrary,
+                        showDivider = false
+                    )
+                }
+            }
+        }
+
+        // SECTION 3: Support, Partners & Account
+        item {
+            val palette = com.example.ui.theme.LocalAppThemePalette.current
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "SUPPORT, PARTNERS & SETTINGS",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+            ) {
+                Column {
+                    ProfileMenuRow(
+                        icon = Icons.Default.Email,
+                        title = "Contact Support",
+                        subtitle = "Chat on Telegram Bot or report a bug",
+                        onClick = onNavigateToSupport
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Default.Person,
+                        title = "Are You Need Redeem Code?",
+                        subtitle = "Explore official partners to get redeem codes",
+                        onClick = onNavigateToPartners
+                    )
+                    ProfileMenuRow(
+                        icon = Icons.Default.Devices,
+                        title = "Login & Devices",
+                        subtitle = "Active sessions & login history",
+                        onClick = onNavigateToDeviceManagement
                     )
                     ProfileMenuRow(
                         icon = Icons.Default.Settings,
@@ -756,6 +806,7 @@ fun ProfileScreen(
                     )
                 }
             }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 
@@ -1037,22 +1088,36 @@ private fun ProfileMenuRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    showDivider: Boolean = true
+    showDivider: Boolean = true,
+    badgeText: String? = null,
+    isHighlighted: Boolean = false
 ) {
+    val palette = com.example.ui.theme.LocalAppThemePalette.current
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onClick)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
-                modifier = Modifier.size(20.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (isHighlighted) palette.brand.copy(alpha = 0.2f)
+                        else Color(0xFF1F222A)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = palette.brandBright,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -1067,6 +1132,21 @@ private fun ProfileMenuRow(
                     fontSize = 11.sp
                 )
             }
+            if (!badgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = palette.brand.copy(alpha = 0.22f),
+                    modifier = Modifier.padding(end = 6.dp)
+                ) {
+                    Text(
+                        text = badgeText,
+                        color = palette.brandBright,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
@@ -1078,8 +1158,9 @@ private fun ProfileMenuRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(start = 62.dp)
                     .height(0.5.dp)
-                    .background(com.example.ui.theme.LocalAppThemePalette.current.border)
+                    .background(palette.border)
             )
         }
     }

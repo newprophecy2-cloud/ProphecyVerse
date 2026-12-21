@@ -451,6 +451,7 @@ class AnimeRepository(
         val movies: List<AnimeEntry> = emptyList(),
         val webSeries: List<AnimeEntry> = emptyList(),
         val kdramas: List<AnimeEntry> = emptyList(),
+        val animes: List<AnimeEntry> = emptyList(),
     )
 
     private fun hasInternetConnectivity(): Boolean {
@@ -586,6 +587,13 @@ class AnimeRepository(
         movies = entries.filter { it.mediaCategory.equals("MOVIE", ignoreCase = true) || it.format.equals("MOVIE", ignoreCase = true) },
         webSeries = entries.filter { it.mediaCategory.equals("SERIES", ignoreCase = true) },
         kdramas = entries.filter { it.mediaCategory.equals("KDRAMA", ignoreCase = true) },
+        animes = entries.filter {
+            !it.mediaCategory.equals("MOVIE", ignoreCase = true) &&
+                !it.mediaCategory.equals("KDRAMA", ignoreCase = true) &&
+                (it.mediaCategory.equals("ANIME", ignoreCase = true) ||
+                    it.format.equals("ANIME", ignoreCase = true) ||
+                    it.genres.contains("Anime", ignoreCase = true))
+        },
     )
 
     private suspend fun executeRefreshHomeDiscovery(force: Boolean): Result<Unit> {

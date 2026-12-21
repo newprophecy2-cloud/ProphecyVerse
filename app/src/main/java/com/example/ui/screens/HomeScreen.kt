@@ -135,6 +135,7 @@ fun HomeScreen(
     val seasonal by viewModel.seasonal.collectAsStateWithLifecycle()
     val popular by viewModel.popular.collectAsStateWithLifecycle()
     val kdramas by viewModel.kdramas.collectAsStateWithLifecycle()
+    val animes by viewModel.animes.collectAsStateWithLifecycle()
     val movies by viewModel.movies.collectAsStateWithLifecycle()
     val webSeries by viewModel.webSeries.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
@@ -147,13 +148,13 @@ fun HomeScreen(
     val failedTabErrors by viewModel.failedTabErrors.collectAsStateWithLifecycle()
 
     val heroItems: List<AnimeEntry> = remember(
-        selectedCategory, trending, seasonal, movies, webSeries, kdramas
+        selectedCategory, trending, seasonal, movies, webSeries, kdramas, animes
     ) {
         val pool = when (selectedCategory) {
             "KDRAMA" -> kdramas
             "MOVIES" -> movies
             "SERIES" -> webSeries
-            "ANIME" -> seasonal.ifEmpty { trending }
+            "ANIME" -> animes
             else -> trending.ifEmpty { movies }
         }
         val withBanner = pool.filter { !it.bannerUrl.isNullOrBlank() }
@@ -634,7 +635,7 @@ fun HomeScreen(
                         }
 
                         // Top 10 Trending Rail
-                        if (selectedCategory == "ALL" || selectedCategory == "ANIME") {
+                        if (selectedCategory == "ALL") {
                             item {
                                 SectionHeader(
                                     title = "Trending Now",
@@ -750,12 +751,65 @@ fun HomeScreen(
                             }
                         }
 
-                        // Latest & Top Rated
+                        // Dedicated Anime & Recommended Anime Rails
                         if (selectedCategory == "ALL" || selectedCategory == "ANIME") {
+                            item(key = "home_anime_section") {
+                                SectionHeader(
+                                    title = "Anime",
+                                    subtitle = "Top Japanese anime series & films",
+                                    onSeeAllClick = if (animes.isNotEmpty()) {
+                                        { browseMoreSection = "Anime" to animes }
+                                    } else null
+                                )
+                                if (animes.isEmpty() && isRefreshing) {
+                                    LoadingRail()
+                                } else if (animes.isNotEmpty()) {
+                                    AnimeRail(
+                                        animes = animes.take(16),
+                                        onAnimeClick = onAnimeClick,
+                                        testTagPrefix = "anime"
+                                    )
+                                } else if (selectedCategory == "ANIME") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("No anime titles available right now.", color = TextSecondary, fontSize = 13.sp)
+                                        Button(onClick = { viewModel.refreshHome(force = true) }) {
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                            }
+
+                            val recommendedAnime = if (animes.size > 8) animes.drop(8).take(16) else animes.reversed().take(16)
+                            if (recommendedAnime.isNotEmpty()) {
+                                item(key = "home_recommended_anime_section") {
+                                    SectionHeader(
+                                        title = "Recommended Anime",
+                                        subtitle = "Picked for anime fans",
+                                        onSeeAllClick = { browseMoreSection = "Recommended Anime" to recommendedAnime }
+                                    )
+                                    AnimeRail(
+                                        animes = recommendedAnime,
+                                        onAnimeClick = onAnimeClick,
+                                        testTagPrefix = "anime_rec"
+                                    )
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                }
+                            }
+                        }
+
+                        // Latest & Top Rated
+                        if (selectedCategory == "ALL") {
                             item {
                                 SectionHeader(
                                     title = "Latest Releases",
-                                    subtitle = "Fresh series & anime drops",
+                                    subtitle = "Fresh series & drops",
                                     onSeeAllClick = if (seasonal.isNotEmpty()) {
                                         { browseMoreSection = "Latest Releases" to seasonal }
                                     } else null

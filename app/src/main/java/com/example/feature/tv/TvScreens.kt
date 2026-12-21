@@ -7,6 +7,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,6 +20,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -27,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -416,26 +422,55 @@ private fun TvCategoryRow(
 @Composable
 fun TvPlayerScreen(
     channelId: String,
+    isInPipMode: Boolean = false,
+    onEnterPip: () -> Unit = {},
+    onPlayerStateChanged: (isActive: Boolean, isPlaying: Boolean) -> Unit = { _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
+
+    var activeChannelId by remember(channelId) { mutableStateOf(channelId) }
     var channel by remember { mutableStateOf<TvChannel?>(null) }
+    var suggestedChannels by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var activeSourceIndex by remember { mutableIntStateOf(0) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
 
-    LaunchedEffect(channelId) {
+    // Brightness & Volume Gesture HUD (matching normal PlayerScreen)
+    val audioManager = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager }
+    val maxVolume = remember { (audioManager?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1) }
+    var showBrightnessHud by remember { mutableStateOf(false) }
+    var brightnessLevel by remember { mutableFloatStateOf(0.5f) }
+    var showVolumeHud by remember { mutableStateOf(false) }
+    var volumeLevel by remember {
+        mutableFloatStateOf(
+            ((audioManager?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: 7).toFloat() / maxVolume).coerceIn(0f, 1f)
+        )
+    }
+
+    LaunchedEffect(activeChannelId) {
         isLoading = true
         errorMsg = null
-        TvRepository.fetchChannelById(context, channelId)
-            .onSuccess {
-                channel = it
+        TvRepository.fetchChannelById(context, activeChannelId)
+            .onSuccess { ch ->
+                channel = ch
                 activeSourceIndex = 0
                 isLoading = false
-                TvRepository.recordPlay(context, it.id)
+                TvRepository.recordPlay(context, ch.id)
+                TvRepository.fetchGroupedChannels(context).onSuccess { grouped ->
+                    val pool = (grouped.categories.values.flatten() + grouped.trending + grouped.latest)
+                        .distinctBy { it.id }
+                        .filter { it.id != ch.id }
+                    val sameCat = pool.filter { it.category.equals(ch.category, ignoreCase = true) }
+                    val others = pool.filterNot { it.category.equals(ch.category, ignoreCase = true) }
+                    suggestedChannels = (sameCat + others).take(20)
+                }
             }
             .onFailure {
                 errorMsg = it.message ?: "Unable to load TV channel."
@@ -444,13 +479,32 @@ fun TvPlayerScreen(
     }
 
     DisposableEffect(isFullscreen) {
-        if (isFullscreen) {
+        if (isFullscreen && !isInPipMode) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
         onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    LaunchedEffect(showBrightnessHud) {
+        if (showBrightnessHud) {
+            kotlinx.coroutines.delay(1100)
+            showBrightnessHud = false
+        }
+    }
+    LaunchedEffect(showVolumeHud) {
+        if (showVolumeHud) {
+            kotlinx.coroutines.delay(1100)
+            showVolumeHud = false
+        }
+    }
+    LaunchedEffect(controlsVisible, isPlaying, isInPipMode) {
+        if (controlsVisible && isPlaying && !isInPipMode) {
+            kotlinx.coroutines.delay(3500)
+            controlsVisible = false
         }
     }
 
@@ -463,15 +517,47 @@ fun TvPlayerScreen(
         }
     }
 
+    LaunchedEffect(isPlaying) {
+        onPlayerStateChanged(true, isPlaying)
+    }
+
     DisposableEffect(exoPlayer) {
+        onPlayerStateChanged(true, exoPlayer.isPlaying)
         onDispose {
+            onPlayerStateChanged(false, false)
+            activity?.window?.let { w ->
+                val lp = w.attributes
+                lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                w.attributes = lp
+            }
             exoPlayer.release()
+        }
+    }
+
+    // Native PiP Play/Pause broadcast receiver
+    DisposableEffect(context, exoPlayer) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, intent: android.content.Intent?) {
+                if (intent?.action == "com.example.PIP_TOGGLE_PLAY") {
+                    exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                }
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            context,
+            receiver,
+            android.content.IntentFilter("com.example.PIP_TOGGLE_PLAY"),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
         }
     }
 
     LaunchedEffect(playUrl, activeSourceIndex) {
         if (playUrl.isBlank()) return@LaunchedEffect
         errorMsg = null
+        isBuffering = true
         val headers = buildMap {
             if (!activeSource?.referrer.isNullOrBlank()) put("Referer", activeSource!!.referrer)
         }
@@ -491,6 +577,16 @@ fun TvPlayerScreen(
 
     DisposableEffect(exoPlayer, channel, activeSourceIndex) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
+                isPlaying = playbackState == Player.STATE_READY && exoPlayer.playWhenReady
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                onPlayerStateChanged(true, playing)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val src = channel?.sources?.getOrNull(activeSourceIndex)
                 if (src != null) {
@@ -500,6 +596,7 @@ fun TvPlayerScreen(
                 if (activeSourceIndex + 1 < total) {
                     activeSourceIndex += 1
                 } else {
+                    isBuffering = false
                     errorMsg = "Stream unavailable right now. Please try another source or channel."
                 }
             }
@@ -516,15 +613,46 @@ fun TvPlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isFullscreen) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
+                .then(if (isFullscreen || isInPipMode) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
                 .background(Color.Black)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { if (!isInPipMode) controlsVisible = !controlsVisible }
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures { change, dragAmount ->
+                        if (isInPipMode) return@detectVerticalDragGestures
+                        change.consume()
+                        val isLeft = change.position.x < size.width / 2f
+                        val delta = -dragAmount / size.height.coerceAtLeast(1)
+                        if (isLeft) {
+                            val win = activity?.window
+                            if (win != null) {
+                                val cur = if (win.attributes.screenBrightness < 0f) brightnessLevel else win.attributes.screenBrightness
+                                val next = (cur + delta * 1.4f).coerceIn(0.05f, 1f)
+                                val lp = win.attributes
+                                lp.screenBrightness = next
+                                win.attributes = lp
+                                brightnessLevel = next
+                                showBrightnessHud = true
+                            }
+                        } else if (audioManager != null) {
+                            val next = (volumeLevel + delta * 1.4f).coerceIn(0f, 1f)
+                            volumeLevel = next
+                            val targetVol = (next * maxVolume).toInt().coerceIn(0, maxVolume)
+                            audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, targetVol, 0)
+                            showVolumeHud = true
+                        }
+                    }
+                }
         ) {
             if (playUrl.isNotBlank() && errorMsg == null) {
                 AndroidView(
                     factory = { ctx ->
                         PlayerView(ctx).apply {
                             player = exoPlayer
-                            useController = true
+                            useController = false
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -533,22 +661,30 @@ fun TvPlayerScreen(
                     },
                     modifier = Modifier.fillMaxSize()
                 )
-            } else if (isLoading) {
+            }
+
+            if ((isLoading || isBuffering) && errorMsg == null) {
                 CircularProgressIndicator(
                     color = TvAccent,
                     modifier = Modifier.align(Alignment.Center)
                 )
-            } else {
+            }
+
+            if (errorMsg != null) {
                 Column(
-                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(errorMsg ?: "Stream unavailable.", color = Color.White, textAlign = TextAlign.Center)
+                    Text(errorMsg ?: "Stream unavailable.", color = Color.White, textAlign = TextAlign.Center, fontSize = 13.sp)
                     Button(
                         onClick = {
                             errorMsg = null
+                            isBuffering = true
                             exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = TvAccent)
                     ) {
@@ -557,66 +693,265 @@ fun TvPlayerScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(12.dp)
-                    .align(Alignment.TopCenter),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
+            // Brightness / Volume HUD
+            if (showBrightnessHud && !isInPipMode) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 24.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-                IconButton(
-                    onClick = { isFullscreen = !isFullscreen },
-                    modifier = Modifier.background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                ) {
-                    Icon(
-                        if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                        contentDescription = "Fullscreen",
-                        tint = Color.White
+                    Text(
+                        "Brightness ${(brightnessLevel * 100).toInt()}%",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     )
+                }
+            }
+            if (showVolumeHud && !isInPipMode) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.align(Alignment.CenterEnd).padding(end = 24.dp)
+                ) {
+                    Text(
+                        "Volume ${(volumeLevel * 100).toInt()}%",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            // Normal APK-style player controls overlay (auto-hide & hidden in PiP)
+            if (controlsVisible && !isInPipMode) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.72f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.75f)
+                                )
+                            )
+                        )
+                ) {
+                    // Top Bar: Back + Channel Logo/Name + PiP + Fullscreen
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                            }
+                            if (!channel?.logoUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = channel?.logoUrl,
+                                    contentDescription = channel?.name,
+                                    modifier = Modifier.size(28.dp).clip(CircleShape),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = channel?.name ?: "Live TV",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${channel?.category ?: "Live"} · ${channel?.country ?: ""}",
+                                    color = Color(0xFFD1D5DB),
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                IconButton(onClick = onEnterPip) {
+                                    Icon(
+                                        Icons.Default.PictureInPictureAlt,
+                                        contentDescription = "Picture-in-Picture",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { isFullscreen = !isFullscreen }) {
+                                Icon(
+                                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                    contentDescription = "Fullscreen",
+                                    tint = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    // Center Play/Pause Button
+                    if (!isLoading && !isBuffering && errorMsg == null) {
+                        IconButton(
+                            onClick = {
+                                exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                            },
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(56.dp)
+                                .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        ) {
+                            Icon(
+                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+
+                    // Bottom LIVE status bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(color = TvAccent, shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                "LIVE",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = "Swipe left: Brightness · Swipe right: Volume",
+                            color = Color(0xFFD1D5DB),
+                            fontSize = 10.sp
+                        )
+                    }
                 }
             }
         }
 
-        if (!isFullscreen && channel != null) {
+        if (!isFullscreen && !isInPipMode && channel != null) {
             val ch = channel!!
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(TvDarkBg)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .background(TvDarkBg),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (ch.logoUrl.isNotBlank()) {
-                        AsyncImage(
-                            model = ch.logoUrl,
-                            contentDescription = ch.name,
-                            modifier = Modifier.size(48.dp).clip(CircleShape),
-                            contentScale = ContentScale.Crop
-                        )
-                    }
-                    Column {
-                        Text(ch.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                        Text("${ch.category} · ${ch.country} · ${ch.language}", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (ch.logoUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = ch.logoUrl,
+                                contentDescription = ch.name,
+                                modifier = Modifier.size(48.dp).clip(CircleShape),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(ch.name, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("${ch.category} · ${ch.country} · ${ch.language}", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                        }
                     }
                 }
+
                 if (ch.sources.isNotEmpty()) {
-                    Text("Available Sources", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ch.sources.size) { idx ->
-                            val src = ch.sources[idx]
-                            FilterChip(
-                                selected = idx == activeSourceIndex,
-                                onClick = { activeSourceIndex = idx },
-                                label = { Text("Source ${idx + 1} (${src.quality})") }
-                            )
+                    item {
+                        Text("Stream Sources", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(ch.sources.size) { idx ->
+                                val src = ch.sources[idx]
+                                FilterChip(
+                                    selected = idx == activeSourceIndex,
+                                    onClick = { activeSourceIndex = idx },
+                                    label = { Text("Source ${idx + 1} (${src.quality})") }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (suggestedChannels.isNotEmpty()) {
+                    item {
+                        Text("Suggested Channels", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                        Text("Tap any channel to switch playback", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                    }
+                    items(suggestedChannels, key = { it.id }) { sug ->
+                        Surface(
+                            onClick = { activeChannelId = sug.id },
+                            shape = RoundedCornerShape(12.dp),
+                            color = TvCardBg,
+                            border = BorderStroke(1.dp, Color(0xFF262638)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF1F1F2E)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (sug.logoUrl.isNotBlank()) {
+                                        AsyncImage(
+                                            model = sug.logoUrl,
+                                            contentDescription = sug.name,
+                                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Text(sug.name.take(2).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        sug.name,
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        "${sug.category} · ${sug.country}",
+                                        color = Color(0xFF9CA3AF),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Surface(color = TvAccent.copy(alpha = 0.2f), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        "WATCH",
+                                        color = TvAccent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

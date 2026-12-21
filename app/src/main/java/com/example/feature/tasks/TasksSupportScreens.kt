@@ -220,16 +220,37 @@ fun TasksScreen(
                 }
                 tasks.isEmpty() -> {
                     item {
-                        Text(
-                            "No tasks available right now.",
-                            color = Color(0xFF9CA3AF),
-                            modifier = Modifier.fillMaxWidth().padding(24.dp),
-                            textAlign = TextAlign.Center
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = CardDark,
+                            border = BorderStroke(1.dp, Color(0xFF262638)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "No Active Tasks Right Now",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    "Only tasks published by Admin appear here. Check back later for new reward tasks!",
+                                    color = Color(0xFF9CA3AF),
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
                     }
                 }
                 else -> {
                     items(tasks, key = { it.id }) { task ->
+                        var proofInput by remember(task.id) { mutableStateOf("") }
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = CardDark,
@@ -252,7 +273,7 @@ fun TasksScreen(
                                         shape = RoundedCornerShape(6.dp)
                                     ) {
                                         Text(
-                                            text = "+${task.rewardPoints} pts",
+                                            text = "+${task.rewardPoints} PV",
                                             color = AccentGreen,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Bold,
@@ -267,6 +288,15 @@ fun TasksScreen(
                                 if (task.instructions.isNotBlank()) {
                                     Text(task.instructions, color = Color(0xFF9CA3AF), fontSize = 11.sp)
                                 }
+                                if (task.verificationMethod.equals("MANUAL", ignoreCase = true) && task.canClaim && !isGuest) {
+                                    OutlinedTextField(
+                                        value = proofInput,
+                                        onValueChange = { proofInput = it },
+                                        label = { Text("Proof / Note for Admin") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                                 Button(
                                     onClick = {
                                         if (isGuest) {
@@ -279,7 +309,9 @@ fun TasksScreen(
                                                 CloudflareApiClient.post(
                                                     context,
                                                     "/v1/tasks/${Uri.encode(task.id)}/complete",
-                                                    JSONObject(),
+                                                    JSONObject().apply {
+                                                        if (proofInput.isNotBlank()) put("proofText", proofInput.trim())
+                                                    },
                                                     authenticated = true
                                                 )
                                             }.onSuccess { res ->
@@ -312,7 +344,11 @@ fun TasksScreen(
                                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                     } else {
                                         Text(
-                                            if (isGuest) "Login to Claim" else "Claim +${task.rewardPoints} Points",
+                                            when {
+                                                isGuest -> "Login to Claim"
+                                                task.verificationMethod.equals("MANUAL", ignoreCase = true) -> "Submit for Review (+${task.rewardPoints} PV)"
+                                                else -> "Claim +${task.rewardPoints} PV"
+                                            },
                                             color = if (task.canClaim) Color.Black else Color.White,
                                             fontWeight = FontWeight.Bold
                                         )

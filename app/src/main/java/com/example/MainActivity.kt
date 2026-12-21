@@ -550,6 +550,7 @@ fun MainAppNav(
 
     // Hide bottom bar on unified watch/player screen, legacy detail redirect, or PIP mode
     val isPlayerOrDetail = currentRoute?.startsWith("player/") == true ||
+        currentRoute?.startsWith("tv_player/") == true ||
         currentRoute?.startsWith("detail/") == true ||
         currentRoute?.startsWith("original_detail/") == true ||
         currentRoute?.startsWith("studio_profile/") == true ||
@@ -830,6 +831,9 @@ fun MainAppNav(
                 val chId = android.net.Uri.decode(entry.arguments?.getString("channelId").orEmpty())
                 com.example.feature.tv.TvPlayerScreen(
                     channelId = chId,
+                    isInPipMode = isInPipMode,
+                    onEnterPip = onEnterPip,
+                    onPlayerStateChanged = onPlayerStateChanged,
                     onBack = { navController.popBackStack() }
                 )
             }
