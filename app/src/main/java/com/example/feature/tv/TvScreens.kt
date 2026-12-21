@@ -35,6 +35,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -478,13 +481,22 @@ fun TvPlayerScreen(
             }
     }
 
-    DisposableEffect(isFullscreen) {
+    val view = LocalView.current
+    LaunchedEffect(isFullscreen, isInPipMode) {
+        val window = activity?.window
+        if (window != null) {
+            val controller = WindowInsetsControllerCompat(window, view)
+            if (isFullscreen && !isInPipMode) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
         if (isFullscreen && !isInPipMode) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -525,7 +537,9 @@ fun TvPlayerScreen(
         onPlayerStateChanged(true, exoPlayer.isPlaying)
         onDispose {
             onPlayerStateChanged(false, false)
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity?.window?.let { w ->
+                WindowInsetsControllerCompat(w, view).show(WindowInsetsCompat.Type.systemBars())
                 val lp = w.attributes
                 lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 w.attributes = lp
@@ -609,6 +623,13 @@ fun TvPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(
+                if (!isFullscreen && !isInPipMode) {
+                    Modifier.statusBarsPadding().navigationBarsPadding()
+                } else {
+                    Modifier
+                }
+            )
     ) {
         Box(
             modifier = Modifier

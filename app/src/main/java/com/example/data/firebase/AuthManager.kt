@@ -84,6 +84,13 @@ class AuthManager private constructor(private val context: Context) {
     private val _userProfile = MutableStateFlow(UserProfile())
     val userProfile: StateFlow<UserProfile> = _userProfile.asStateFlow()
 
+    private val _freePremiumRewardPopup = MutableStateFlow<String?>(null)
+    val freePremiumRewardPopup: StateFlow<String?> = _freePremiumRewardPopup.asStateFlow()
+
+    fun clearFreePremiumRewardPopup() {
+        _freePremiumRewardPopup.value = null
+    }
+
     private val _pendingDownload = MutableStateFlow<PendingDownload?>(null)
     val pendingDownload: StateFlow<PendingDownload?> = _pendingDownload.asStateFlow()
 
@@ -338,6 +345,13 @@ class AuthManager private constructor(private val context: Context) {
         _authState.value = AuthState.Authenticated(user, resolvedEmail, profile)
         _sessionStatus.value = SessionStatus.AUTHENTICATED
         _ownerIdFlow.value = uid
+        val rewardObj = res.optJSONObject("freePremiumReward")
+        if (rewardObj != null && rewardObj.optBoolean("granted", false)) {
+            val msg = rewardObj.optString("message").ifBlank {
+                "You have received 15 days of FREE Premium on ProphecyVerse!"
+            }
+            _freePremiumRewardPopup.value = msg
+        }
         InstallationManager.getInstance(context).initializeAndSyncSuspend()
         return Result.success(user)
     }

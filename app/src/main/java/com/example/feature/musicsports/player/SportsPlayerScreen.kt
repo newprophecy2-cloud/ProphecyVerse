@@ -131,6 +131,9 @@ fun SportsPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(
+                if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier
+            )
     ) {
         // Video Surface
         Box(

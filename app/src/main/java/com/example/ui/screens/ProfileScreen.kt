@@ -988,6 +988,41 @@ fun ProfileScreen(
         )
     }
 
+    val freePremiumPopupMsg by authManager.freePremiumRewardPopup.collectAsState(initial = null)
+    LaunchedEffect(freePremiumPopupMsg) {
+        if (!freePremiumPopupMsg.isNullOrBlank()) {
+            membershipRepo.refreshAll(forceConfigRefresh = true)
+        }
+    }
+    if (!freePremiumPopupMsg.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { authManager.clearFreePremiumRewardPopup() },
+            containerColor = SurfaceDark,
+            title = {
+                Text(
+                    text = "Congratulations! \uD83C\uDF89",
+                    color = Color(0xFFFFD54F),
+                    fontWeight = FontWeight.ExtraBold
+                )
+            },
+            text = {
+                Text(
+                    text = freePremiumPopupMsg ?: "You have received 15 days of FREE Premium on ProphecyVerse!",
+                    color = TextPrimary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { authManager.clearFreePremiumRewardPopup() },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFC107))
+                ) {
+                    Text("Awesome", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     com.example.ui.components.FeatureLockDialog(
         lockInfo = lockedFeatureInfo,
         onDismiss = { lockedFeatureInfo = null },

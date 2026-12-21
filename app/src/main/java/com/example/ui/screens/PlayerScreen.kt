@@ -348,10 +348,10 @@ fun PlayerScreen(
     }
 
     // Immersive sticky fullscreen + screen orientation control
-    LaunchedEffect(isFullscreen) {
+    LaunchedEffect(isFullscreen, isInPipMode) {
         if (window != null) {
             val controller = WindowInsetsControllerCompat(window, view)
-            if (isFullscreen) {
+            if (isFullscreen && !isInPipMode) {
                 controller.hide(WindowInsetsCompat.Type.systemBars())
                 controller.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
