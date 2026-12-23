@@ -149,7 +149,8 @@ class DownloadCycleRegressionTest {
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
             sourceResolver = { _, _, _, _ ->
                 Result.success(fakePlayback("https://cdn.example.com/hls/master.m3u8", urlType = "hls"))
-            }
+            },
+            minRequiredFreeBytes = 0L
         )
 
         // Pre-populate seg0 on disk and segmeta at index 1:512 (simulating resume)
@@ -190,6 +191,7 @@ class DownloadCycleRegressionTest {
             okHttpClient = client,
             publicVideoWriter = AndroidMediaStoreVideoWriter(context),
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            minRequiredFreeBytes = 0L,
             sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/ep200.mp4")) }
         )
 
@@ -229,6 +231,7 @@ class DownloadCycleRegressionTest {
             okHttpClient = client,
             publicVideoWriter = AndroidMediaStoreVideoWriter(context),
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            minRequiredFreeBytes = 0L,
             sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/ep416db.mp4")) }
         )
 
@@ -296,6 +299,7 @@ class DownloadCycleRegressionTest {
             okHttpClient = client,
             publicVideoWriter = AndroidMediaStoreVideoWriter(context),
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            minRequiredFreeBytes = 0L,
             sourceResolver = { _, _, prefId, forceFresh ->
                 resolvedPreferredIds.add(prefId)
                 val n = resolveCall.incrementAndGet()
@@ -376,6 +380,7 @@ class DownloadCycleRegressionTest {
             okHttpClient = client,
             publicVideoWriter = AndroidMediaStoreVideoWriter(context),
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            minRequiredFreeBytes = 0L,
             sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/trunc.mp4")) }
         )
 
@@ -429,6 +434,7 @@ class DownloadCycleRegressionTest {
             okHttpClient = client,
             publicVideoWriter = AndroidMediaStoreVideoWriter(context),
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            minRequiredFreeBytes = 0L,
             sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/cancel.mp4")) }
         )
 
@@ -464,6 +470,7 @@ class DownloadCycleRegressionTest {
             okHttpClient = OkHttpClient.Builder().build(),
             publicVideoWriter = AndroidMediaStoreVideoWriter(context),
             entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            minRequiredFreeBytes = 0L,
             sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/s.mp4")) }
         )
 

@@ -1490,7 +1490,7 @@ class DownloadManager private constructor(
                 com.example.data.firebase.DownloadEligibility.Eligible
             },
             sourceResolver: suspend (String, EpisodeEntry, String?, Boolean) -> Result<VerifiedEpisodePlayback>,
-            minRequiredFreeBytes: Long = 1024L
+            minRequiredFreeBytes: Long = 0L
         ): DownloadManager = DownloadManager(
             context = context,
             database = database,
