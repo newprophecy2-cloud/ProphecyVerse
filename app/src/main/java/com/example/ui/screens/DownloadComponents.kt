@@ -114,7 +114,7 @@ fun CompactDownloadActionRow(
             shape = RoundedCornerShape(18.dp),
             color = when (download?.downloadStatus) {
                 "COMPLETED" -> PlayableGreen.copy(alpha = 0.15f)
-                "DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "RESUMING", "VERIFYING" -> AccentCyan.copy(alpha = 0.15f)
+                "DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "RESUMING", "VERIFYING", "PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING" -> AccentCyan.copy(alpha = 0.15f)
                 "PAUSED" -> AccentGold.copy(alpha = 0.15f)
                 "FAILED" -> ErrorRed.copy(alpha = 0.15f)
                 else -> SurfaceVariantDark
@@ -123,7 +123,7 @@ fun CompactDownloadActionRow(
                 1.dp,
                 when (download?.downloadStatus) {
                     "COMPLETED" -> PlayableGreen
-                    "DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "RESUMING", "VERIFYING" -> AccentCyan
+                    "DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "RESUMING", "VERIFYING", "PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING" -> AccentCyan
                     "PAUSED" -> AccentGold
                     "FAILED" -> ErrorRed
                     else -> SurfaceHighlight
@@ -422,7 +422,7 @@ fun DownloadManagementBottomSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             // Navigation Tabs
-            val activeCount = animeDownloads.count { it.downloadStatus == "DOWNLOADING" || it.downloadStatus == "PENDING_RESOLUTION" || it.downloadStatus == "WAITING_FOR_SOURCE" || it.downloadStatus == "PAUSED" }
+            val activeCount = animeDownloads.count { it.downloadStatus == "DOWNLOADING" || it.downloadStatus in setOf("PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING") || it.downloadStatus == "PENDING_RESOLUTION" || it.downloadStatus == "WAITING_FOR_SOURCE" || it.downloadStatus == "PAUSED" }
             TabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = SurfaceVariantDark,
@@ -705,7 +705,7 @@ private fun CurrentEpisodeDownloadContent(
                     }
                 }
 
-                download.downloadStatus in setOf("DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE", "RESUMING", "VERIFYING", "SAVING_TO_STORAGE") -> {
+                download.downloadStatus in setOf("DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE", "RESUMING", "VERIFYING", "SAVING_TO_STORAGE", "PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING") -> {
                     val isVerifying = download.downloadStatus in setOf("VERIFYING", "SAVING_TO_STORAGE")
                     val hasKnownTotal = download.totalBytes > 0L
                     val displayPct = when {
@@ -1029,7 +1029,7 @@ private fun BatchDownloadContent(
             items(seasonEpisodes, key = { it.id }) { ep ->
                 val dl = downloadsByEpisodeId[ep.id]
                 val isCompleted = dl?.downloadStatus == "COMPLETED"
-                val isDownloading = dl?.downloadStatus == "DOWNLOADING" || dl?.downloadStatus == "PENDING_RESOLUTION" || dl?.downloadStatus == "WAITING_FOR_SOURCE"
+                val isDownloading = dl?.downloadStatus == "DOWNLOADING" || dl?.downloadStatus in setOf("PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING") || dl?.downloadStatus == "PENDING_RESOLUTION" || dl?.downloadStatus == "WAITING_FOR_SOURCE"
                 val isChecked = selectedEpisodeIds.contains(ep.id)
 
                 Row(
@@ -1155,7 +1155,7 @@ private fun QueueDownloadsContent(
     }
 
     val activeCount = downloads.count {
-        it.downloadStatus in setOf("DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE", "RESUMING", "VERIFYING", "SAVING_TO_STORAGE")
+        it.downloadStatus in setOf("DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE", "RESUMING", "VERIFYING", "SAVING_TO_STORAGE", "PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING")
     }
     val pausedCount = downloads.count { it.downloadStatus == "PAUSED" }
 
@@ -1301,7 +1301,7 @@ private fun QueueDownloadsContent(
                             }
                         }
 
-                        if (item.downloadStatus == "DOWNLOADING" || item.downloadStatus == "PENDING_RESOLUTION" || item.downloadStatus == "WAITING_FOR_SOURCE") {
+                        if (item.downloadStatus == "DOWNLOADING" || item.downloadStatus in setOf("PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING") || item.downloadStatus == "PENDING_RESOLUTION" || item.downloadStatus == "WAITING_FOR_SOURCE") {
                             Spacer(modifier = Modifier.height(6.dp))
                             LinearProgressIndicator(
                                 progress = { (currentPct / 100f).coerceIn(0f, 1f) },

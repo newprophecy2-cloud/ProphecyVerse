@@ -40,6 +40,13 @@ object StreamingSegmentDownloader {
     class UnsupportedDrmException(message: String) : IOException(message)
     class NonRetryableStreamException(message: String) : IOException(message)
 
+    /**
+     * A segment/playlist request was rejected (401/403/404/410) — almost always an
+     * expired signed URL. The caller refreshes the source and resumes; the
+     * `.segmeta` markers preserve already-downloaded segments.
+     */
+    class SourceExpiredStreamException(message: String) : IOException(message)
+
     data class TrackInspection(
         val hasVideo: Boolean,
         val hasAudio: Boolean,
@@ -683,7 +690,12 @@ object StreamingSegmentDownloader {
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         if (resp.code in setOf(400, 401, 403, 404, 410)) {
-                            throw NonRetryableStreamException("HTTP ${resp.code}")
+                            // Expired signed segment URL: let the caller refresh the
+                            // source and resume from .segmeta instead of failing the
+                            // whole download. (400 stays non-retryable only if it is
+                            // not an expiry-style rejection — treat uniformly here;
+                            // refresh is bounded by the caller.)
+                            throw SourceExpiredStreamException("HTTP ${resp.code}")
                         }
                         throw IOException("HTTP ${resp.code}")
                     }
@@ -691,6 +703,8 @@ object StreamingSegmentDownloader {
                 }
             } catch (nonRetryable: NonRetryableStreamException) {
                 throw nonRetryable
+            } catch (expired: SourceExpiredStreamException) {
+                throw expired
             } catch (e: IOException) {
                 lastError = e
                 if (attempt < 3) {

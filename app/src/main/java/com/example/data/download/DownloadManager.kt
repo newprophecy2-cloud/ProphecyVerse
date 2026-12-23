@@ -79,6 +79,9 @@ class DownloadManager private constructor(
 
     private class PermanentDownloadException(message: String) : IOException(message)
 
+    /** Signed URL expired/was rejected mid-transfer: caller refreshes the source and resumes. */
+    private class SourceExpiredException(message: String) : IOException(message)
+
     // Ephemeral download progress state for live UI observation
     data class LiveProgress(
         val episodeId: String,
@@ -280,6 +283,12 @@ class DownloadManager private constructor(
                 }
 
                 // Cache-first stream URL resolution (Room -> Firestore -> lazy discovery/Resolve)
+                // PREPARING = resolving/validating the (possibly refreshed) source URL.
+                downloadDao.updateStatusIfIn(
+                    episodeId, "PREPARING",
+                    listOf("QUEUED", "RESUMING", "PAUSED", "FAILED", "DOWNLOADING")
+                )
+                DownloadForegroundService.startIfNeeded(context)
                 val episode = database.episodeDao().getEpisodeById(episodeId)
                     ?: EpisodeEntry(episodeId, animeId, seasonNumber, episodeNumber, title = episodeTitle)
                 var resolutionResult = sourceResolver(
@@ -384,15 +393,48 @@ class DownloadManager private constructor(
                 val finalFile = File(episodeDir, "$baseName.mp4")
                 val tempFile = File(episodeDir, "$baseName.tmp")
 
-                executeDownloadLoop(
-                    episodeId = episodeId,
-                    url = targetUrl,
-                    headers = headers,
-                    tempFile = tempFile,
-                    finalFile = finalFile,
-                    entry = existing,
-                    protocolHint = protocolHint
-                )
+                // Refresh-aware loop: if the signed URL expires mid-transfer (401/403/404/410
+                // from the CDN), re-resolve a fresh authorized URL and resume from the exact
+                // partial byte offset instead of failing with "No playable source".
+                var currentUrl = targetUrl
+                var currentHeaders = headers
+                var currentHint = protocolHint
+                var refreshAttempts = 0
+                while (true) {
+                    try {
+                        executeDownloadLoop(
+                            episodeId = episodeId,
+                            url = currentUrl,
+                            headers = currentHeaders,
+                            tempFile = tempFile,
+                            finalFile = finalFile,
+                            entry = existing,
+                            protocolHint = currentHint
+                        )
+                        break
+                    } catch (expired: SourceExpiredException) {
+                        if (completedDownloadIds.contains(episodeId)) break
+                        val dbNow = downloadDao.getDownload(episodeId)?.downloadStatus
+                        if (dbNow in setOf("COMPLETED", "PAUSED", "CANCELLED")) break
+                        if (refreshAttempts >= MAX_SOURCE_REFRESHES) throw expired
+                        refreshAttempts++
+                        val partialBytes = if (tempFile.exists()) tempFile.length() else 0L
+                        Log.w(TAG, "Source expired for $episodeId at $partialBytes bytes; refreshing source (attempt $refreshAttempts/$MAX_SOURCE_REFRESHES)")
+                        downloadDao.updateStatusIfIn(episodeId, "REFRESHING_SOURCE", listOf("DOWNLOADING", "PREPARING", "RECONNECTING", "QUEUED", "RESUMING"))
+                        val refreshed = sourceResolver(animeId, episode, preferredSourceId, true).getOrNull()
+                        val freshUrl = refreshed?.directData?.playbackUrl
+                        if (refreshed == null || freshUrl.isNullOrBlank() ||
+                            !com.example.data.streaming.SafePlaybackHeaders.isValidStreamUrl(freshUrl)
+                        ) {
+                            throw expired
+                        }
+                        // Same content, new signed URL: keep .tmp/.segmeta and resume via Range.
+                        currentUrl = freshUrl
+                        currentHeaders = refreshed.directData.headers
+                        currentHint = refreshed.directData.urlType
+                        downloadDao.updateStatusIfIn(episodeId, "DOWNLOADING", listOf("REFRESHING_SOURCE"))
+                    }
+                }
             } catch (e: Exception) {
                 Log.e(TAG, "Download error for $episodeId", e)
                 pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
@@ -401,10 +443,15 @@ class DownloadManager private constructor(
                     current.downloadStatus !in setOf("PAUSED", "COMPLETED", "CANCELLED", "VERIFYING") &&
                     !completedDownloadIds.contains(episodeId)
                 ) {
+                    val hasPartial = current.downloadedBytes > 0L ||
+                        (current.localFilePath.isNullOrBlank() && runCatching {
+                            val dir = getAppPrivateMediaDir()
+                            dir.walkTopDown().any { it.isFile && it.name.endsWith(".tmp") && it.length() > 0L }
+                        }.getOrDefault(false))
                     downloadDao.upsertDownload(
                         current.copy(
                             downloadStatus = "FAILED",
-                            errorMessage = UserFacingErrorMapper.message(e, "Download connection interrupted. Please try again.")
+                            errorMessage = UserFacingErrorMapper.downloadMessage(e, hasPartial)
                         )
                     )
                 }
@@ -447,23 +494,46 @@ class DownloadManager private constructor(
                 return
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
+            } catch (expiredStream: StreamingSegmentDownloader.SourceExpiredStreamException) {
+                // HLS/DASH segment or playlist URL expired mid-transfer: refresh source and resume.
+                throw SourceExpiredException(expiredStream.message.orEmpty())
             } catch (permanent: PermanentDownloadException) {
+                // A permanent-looking HTTP rejection mid-transfer is usually an EXPIRED
+                // signed URL, not a missing source: convert to a refresh-and-resume.
+                // Genuine local verification failures stay permanent.
+                val kind = UserFacingErrorMapper.classify(permanent)
+                if (kind == com.example.data.repository.DownloadFailureKind.SOURCE_EXPIRED) {
+                    throw SourceExpiredException(permanent.message.orEmpty())
+                }
                 throw permanent
             } catch (nonRetryable: StreamingSegmentDownloader.NonRetryableStreamException) {
+                val kind = UserFacingErrorMapper.classify(nonRetryable)
+                if (kind == com.example.data.repository.DownloadFailureKind.SOURCE_EXPIRED) {
+                    throw SourceExpiredException(nonRetryable.message.orEmpty())
+                }
                 throw nonRetryable
             } catch (interrupted: IOException) {
                 if (completedDownloadIds.contains(episodeId)) return
                 val latestStatus = downloadDao.getDownload(episodeId)?.downloadStatus
                 if (latestStatus in setOf("COMPLETED", "PAUSED", "CANCELLED")) return
+                val kind = UserFacingErrorMapper.classify(interrupted)
+                if (kind == com.example.data.repository.DownloadFailureKind.SOURCE_EXPIRED) {
+                    throw SourceExpiredException(interrupted.message.orEmpty())
+                }
+                if (kind == com.example.data.repository.DownloadFailureKind.VERIFICATION_FAILED) {
+                    throw interrupted
+                }
                 if (attempt >= MAX_INTERRUPTED_RETRIES) throw interrupted
                 attempt++
+                downloadDao.updateStatusIfIn(episodeId, "RECONNECTING", listOf("DOWNLOADING", "PREPARING"))
                 Log.w(
                     TAG,
-                    "Download interrupted for $episodeId; resuming from temp file " +
+                    "Download interrupted ($kind) for $episodeId; reconnecting from temp file " +
                         "(attempt $attempt/$MAX_INTERRUPTED_RETRIES)",
                     interrupted
                 )
                 delay(RETRY_DELAY_MS * attempt)
+                downloadDao.updateStatusIfIn(episodeId, "DOWNLOADING", listOf("RECONNECTING"))
             }
         }
     }
@@ -918,7 +988,7 @@ class DownloadManager private constructor(
             downloadDao.updateStatusIfIn(
                 episodeId,
                 "PAUSED",
-                listOf("QUEUED", "PENDING_RESOLUTION", "DOWNLOADING", "RESUMING", "SAVING_TO_STORAGE", "VERIFYING")
+                listOf("QUEUED", "PENDING_RESOLUTION", "DOWNLOADING", "RESUMING", "SAVING_TO_STORAGE", "VERIFYING", "PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING")
             )
             removeLiveProgress(episodeId)
         }
@@ -948,6 +1018,15 @@ class DownloadManager private constructor(
             removeLiveProgress(episodeId)
             refreshStorageStats()
         }
+    }
+
+    /** True while at least one download job is running (used by the foreground service). */
+    fun hasActiveDownloads(): Boolean = activeJobs.values.any { it.isActive }
+
+    /** Cancels every active download (notification Cancel action). Completed files are untouched. */
+    fun cancelAllActiveDownloads() {
+        val ids = activeJobs.keys.toList()
+        ids.forEach { cancelDownload(it) }
     }
 
     fun deleteDownloadedFile(episodeId: String) {
@@ -1288,6 +1367,8 @@ class DownloadManager private constructor(
         private const val TAG = "DownloadManager"
         private const val MAX_INTERRUPTED_RETRIES = 2
         private const val RETRY_DELAY_MS = 1_000L
+        // Bounded source refreshes per download start (expired signed URL -> fresh URL -> resume).
+        private const val MAX_SOURCE_REFRESHES = 2
         // 256 KiB read/write buffer: large enough to coalesce syscalls on modern UFS/eMMC,
         // small enough to stay cache-friendly. Video is streamed, never loaded into RAM.
         private const val BUFFER_SIZE_BYTES = 256 * 1024

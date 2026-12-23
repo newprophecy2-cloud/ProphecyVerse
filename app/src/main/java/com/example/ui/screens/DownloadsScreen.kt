@@ -783,7 +783,7 @@ private fun ActiveDownloadCard(
                 }
 
                 Row {
-                    if (item.downloadStatus == "DOWNLOADING") {
+                    if (item.downloadStatus == "DOWNLOADING" || item.downloadStatus in setOf("PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING")) {
                         IconButton(onClick = onPause, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.Pause, contentDescription = "Pause", tint = AccentGold, modifier = Modifier.size(18.dp))
                         }
@@ -804,7 +804,7 @@ private fun ActiveDownloadCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            if (!hasKnownTotal && item.downloadStatus in setOf("QUEUED", "PENDING_RESOLUTION", "RESUMING", "DOWNLOADING")) {
+            if (!hasKnownTotal && item.downloadStatus in setOf("QUEUED", "PENDING_RESOLUTION", "RESUMING", "DOWNLOADING", "PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING")) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -862,7 +862,7 @@ private fun ActiveDownloadCard(
             // Live speed (Phase 5): only while actually downloading; VERIFYING/COMPLETED
             // intentionally show no speed — the transfer is finished.
             val liveSpeed = live?.speedBytesPerSec ?: 0L
-            if (item.downloadStatus == "DOWNLOADING" && liveSpeed > 0L) {
+            if ((item.downloadStatus == "DOWNLOADING" || item.downloadStatus in setOf("PREPARING", "RECONNECTING", "REFRESHING_SOURCE", "FINALIZING")) && liveSpeed > 0L) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = "Speed: ${Formatter.formatFileSize(context, liveSpeed)}/s",
