@@ -64,7 +64,10 @@ class DownloadManager private constructor(
     // Track active jobs in memory
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeDownloadIds = ConcurrentHashMap.newKeySet<String>()
+    private val completedDownloadIds = ConcurrentHashMap.newKeySet<String>()
     private val pendingPublicRecords = ConcurrentHashMap<String, PendingMediaRecord>()
+
+    private class PermanentDownloadException(message: String) : IOException(message)
 
     // Ephemeral download progress state for live UI observation
     data class LiveProgress(
@@ -207,6 +210,12 @@ class DownloadManager private constructor(
 
                 val currentOwnerId = com.example.data.cloudflare.CloudflareApiClient.currentOwnerId(context)
                 var existing = downloadDao.getDownload(episodeId)
+                if (isCompletedDownloadValid(existing)) {
+                    completedDownloadIds.add(episodeId)
+                    Log.d(TAG, "Download already completed and verified for episode: $episodeId")
+                    return@launch
+                }
+                completedDownloadIds.remove(episodeId)
                 val wasPaused = existing?.downloadStatus == "PAUSED"
                 if (existing == null) {
                     existing = DownloadEntry(
@@ -217,7 +226,7 @@ class DownloadManager private constructor(
                         seasonNumber = seasonNumber,
                         episodeNumber = episodeNumber,
                         episodeTitle = episodeTitle,
-                        downloadStatus = "PENDING_RESOLUTION",
+                        downloadStatus = "QUEUED",
                         downloadedBytes = 0L,
                         totalBytes = 0L,
                         mediaType = mediaType,
@@ -230,7 +239,7 @@ class DownloadManager private constructor(
                     downloadDao.upsertDownload(existing)
                 } else {
                     existing = existing.copy(
-                        downloadStatus = if (wasPaused) "RESUMING" else "PENDING_RESOLUTION",
+                        downloadStatus = if (wasPaused) "RESUMING" else "QUEUED",
                         errorMessage = null,
                         quality = preferredQuality ?: existing.quality,
                         audioLanguage = preferredLanguage ?: existing.audioLanguage,
@@ -380,7 +389,10 @@ class DownloadManager private constructor(
                 Log.e(TAG, "Download error for $episodeId", e)
                 pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
                 val current = downloadDao.getDownload(episodeId)
-                if (current != null && current.downloadStatus != "PAUSED") {
+                if (current != null &&
+                    current.downloadStatus !in setOf("PAUSED", "COMPLETED", "CANCELLED") &&
+                    !completedDownloadIds.contains(episodeId)
+                ) {
                     downloadDao.upsertDownload(
                         current.copy(
                             downloadStatus = "FAILED",
@@ -411,12 +423,20 @@ class DownloadManager private constructor(
     ) {
         var attempt = 0
         while (true) {
+            if (completedDownloadIds.contains(episodeId)) return
+            val dbStatus = downloadDao.getDownload(episodeId)?.downloadStatus
+            if (dbStatus in setOf("COMPLETED", "PAUSED", "CANCELLED")) return
             try {
                 executeDownloadAttempt(episodeId, url, headers, tempFile, finalFile, entry, protocolHint)
                 return
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
+            } catch (permanent: PermanentDownloadException) {
+                throw permanent
             } catch (interrupted: IOException) {
+                if (completedDownloadIds.contains(episodeId)) return
+                val latestStatus = downloadDao.getDownload(episodeId)?.downloadStatus
+                if (latestStatus in setOf("COMPLETED", "PAUSED", "CANCELLED")) return
                 if (attempt >= MAX_INTERRUPTED_RETRIES) throw interrupted
                 attempt++
                 Log.w(
@@ -439,6 +459,7 @@ class DownloadManager private constructor(
         entry: DownloadEntry,
         protocolHint: String?
     ) = withContext(Dispatchers.IO) {
+        if (completedDownloadIds.contains(episodeId)) return@withContext
         var downloadedBytes = if (tempFile.exists()) tempFile.length() else 0L
 
         val effectiveHeaders = sanitizeDownloadHeaders(url, headers)
@@ -463,7 +484,7 @@ class DownloadManager private constructor(
             response = okHttpClient.newCall(noRefReq).execute()
         }
         if (downloadedBytes > 0L && response.isSuccessful && response.code != 206) {
-            // The server ignored Range (or returned a non-partial success). Restart from byte zero.
+            // The server ignored Range (or returned a non-partial 200 full response). Restart from byte zero.
             response.close()
             tempFile.delete()
             downloadedBytes = 0L
@@ -491,9 +512,15 @@ class DownloadManager private constructor(
             }
         }
         if (!response.isSuccessful && response.code != 206) {
-            // If range not satisfiable, restart from 0
             if (response.code == 416) {
+                val rangeTotal = parseContentRangeTotalBytes(response.header("Content-Range"))
+                    ?: entry.totalBytes.takeIf { it > 0L }
                 response.close()
+                // Critical fix: if tempFile is ALREADY at 100% of server total, verify & finalize instead of deleting and restarting from 1%!
+                if (tempFile.exists() && tempFile.length() > 0L && rangeTotal != null && tempFile.length() == rangeTotal) {
+                    verifyAndFinalizeFile(episodeId, tempFile, finalFile, rangeTotal, entry)
+                    return@withContext
+                }
                 tempFile.delete()
                 downloadedBytes = 0L
                 val restartResp = okHttpClient.newCall(
@@ -502,83 +529,163 @@ class DownloadManager private constructor(
                     }.build()
                 ).execute()
                 if (!restartResp.isSuccessful) {
-                    downloadDao.upsertDownload(entry.copy(downloadStatus = "FAILED", errorMessage = UserFacingErrorMapper.message(IllegalStateException("HTTP ${restartResp.code}"))))
-                    return@withContext
+                    val code = restartResp.code
+                    restartResp.close()
+                    throw PermanentDownloadException("HTTP $code")
                 }
                 if (isManifestResponse(restartResp, url, protocolHint)) {
                     restartResp.close()
-                    StreamingSegmentDownloader.downloadManifest(
-                        okHttpClient = okHttpClient,
-                        manifestUrl = url,
-                        headers = headers,
-                        preferredQuality = entry.quality,
-                        tempFile = tempFile,
-                        finalFile = finalFile,
-                        isCancelledOrPaused = {
-                            val job = activeJobs[episodeId]
-                            job == null || !job.isActive
-                        },
-                        onProgress = { dl, total, speed ->
-                            updateLiveProgress(episodeId, dl, total, speed)
-                            downloadDao.updateProgress(episodeId, "DOWNLOADING", dl, total)
-                        }
-                    )
-                    if (finalFile.exists() && finalFile.length() > 0L) {
-                        downloadDao.upsertDownload(
-                            entry.copy(
-                                downloadStatus = "COMPLETED",
-                                localFilePath = finalFile.absolutePath,
-                                downloadedBytes = finalFile.length(),
-                                totalBytes = finalFile.length(),
-                                errorMessage = null
-                            )
-                        )
-                        savePendingSubtitles(episodeId, finalFile)
-                        refreshStorageStats()
-                    }
+                    downloadManifestAndFinalize(episodeId, url, headers, tempFile, finalFile, entry)
                     return@withContext
                 }
                 streamResponseBody(episodeId, restartResp, tempFile, finalFile, 0L, entry)
                 return@withContext
             } else {
-                downloadDao.upsertDownload(entry.copy(downloadStatus = "FAILED", errorMessage = UserFacingErrorMapper.message(IllegalStateException("HTTP ${response.code}"))))
-                return@withContext
+                val code = response.code
+                response.close()
+                if (code in setOf(400, 401, 403, 404, 410, 451)) {
+                    throw PermanentDownloadException("HTTP $code")
+                }
+                throw IOException("HTTP $code")
             }
         }
 
         if (isManifestResponse(response, url, protocolHint)) {
             response.close()
-            StreamingSegmentDownloader.downloadManifest(
-                okHttpClient = okHttpClient,
-                manifestUrl = url,
-                headers = headers,
-                preferredQuality = entry.quality,
-                tempFile = tempFile,
-                finalFile = finalFile,
-                isCancelledOrPaused = {
-                    val job = activeJobs[episodeId]
-                    job == null || !job.isActive
-                },
-                onProgress = { dl, total, speed ->
-                    updateLiveProgress(episodeId, dl, total, speed)
-                    downloadDao.updateProgress(episodeId, "DOWNLOADING", dl, total)
-                }
-            )
-            if (finalFile.exists() && finalFile.length() > 0L) {
-                downloadDao.upsertDownload(
-                    entry.copy(
-                        downloadStatus = "COMPLETED",
-                        localFilePath = finalFile.absolutePath,
-                        downloadedBytes = finalFile.length(),
-                        totalBytes = finalFile.length(),
-                        errorMessage = null
-                    )
-                )
-                refreshStorageStats()
-            }
+            downloadManifestAndFinalize(episodeId, url, headers, tempFile, finalFile, entry)
             return@withContext
         }
         streamResponseBody(episodeId, response, tempFile, finalFile, downloadedBytes, entry)
+    }
+
+    private suspend fun downloadManifestAndFinalize(
+        episodeId: String,
+        url: String,
+        headers: List<List<String>>,
+        tempFile: File,
+        finalFile: File,
+        entry: DownloadEntry
+    ) {
+        StreamingSegmentDownloader.downloadManifest(
+            okHttpClient = okHttpClient,
+            manifestUrl = url,
+            headers = headers,
+            preferredQuality = entry.quality,
+            tempFile = tempFile,
+            finalFile = finalFile,
+            isCancelledOrPaused = {
+                val job = activeJobs[episodeId]
+                job == null || !job.isActive
+            },
+            onProgress = { dl, total, speed ->
+                updateLiveProgress(episodeId, dl, total, speed)
+                downloadDao.updateProgress(episodeId, "DOWNLOADING", dl, total)
+            }
+        )
+        val job = activeJobs[episodeId]
+        if (job == null || !job.isActive) return
+        if (finalFile.exists() && finalFile.canRead() && finalFile.length() > 0L) {
+            markCompletedIdempotent(episodeId, finalFile, entry)
+        } else {
+            throw IOException("Downloaded stream file is empty or unavailable")
+        }
+    }
+
+    private fun parseContentRangeTotalBytes(contentRange: String?): Long? {
+        val raw = contentRange?.trim().orEmpty()
+        val slashIdx = raw.lastIndexOf('/')
+        if (slashIdx < 0 || slashIdx + 1 >= raw.length) return null
+        return raw.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    private fun isCompletedDownloadValid(entry: DownloadEntry?): Boolean {
+        if (entry == null || entry.downloadStatus != "COMPLETED") return false
+        val path = entry.localFilePath?.trim().orEmpty()
+        if (path.isNotBlank()) {
+            val f = File(path)
+            if (f.exists() && f.isFile && f.canRead() && f.length() > 0L) return true
+        }
+        val uriStr = entry.publicMediaUri?.trim().orEmpty()
+        if (uriStr.isNotBlank()) {
+            val ok = runCatching {
+                context.contentResolver.openAssetFileDescriptor(android.net.Uri.parse(uriStr), "r")?.use {
+                    it.length != 0L
+                } ?: false
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    private suspend fun verifyAndFinalizeFile(
+        episodeId: String,
+        tempFile: File,
+        finalFile: File,
+        expectedTotalBytes: Long,
+        entry: DownloadEntry
+    ) {
+        if (completedDownloadIds.contains(episodeId)) return
+        val existing = downloadDao.getDownload(episodeId)
+        if (existing?.downloadStatus == "COMPLETED" && isCompletedDownloadValid(existing)) {
+            completedDownloadIds.add(episodeId)
+            return
+        }
+
+        val currentLen = if (tempFile.exists()) tempFile.length() else 0L
+        downloadDao.updateProgress(episodeId, "VERIFYING", currentLen, expectedTotalBytes.coerceAtLeast(currentLen))
+
+        if (!tempFile.exists() || !tempFile.canRead() || currentLen <= 0L) {
+            throw PermanentDownloadException("Downloaded file is empty or unavailable")
+        }
+
+        if (expectedTotalBytes > 0L && currentLen != expectedTotalBytes) {
+            if (currentLen < expectedTotalBytes) {
+                throw IOException("Incomplete download ($currentLen / $expectedTotalBytes bytes)")
+            } else {
+                tempFile.delete()
+                throw PermanentDownloadException("Downloaded file size mismatch ($currentLen vs $expectedTotalBytes bytes)")
+            }
+        }
+
+        if (finalFile.exists()) finalFile.delete()
+        val moved = tempFile.renameTo(finalFile) || runCatching {
+            tempFile.inputStream().use { input ->
+                FileOutputStream(finalFile).use { output ->
+                    input.copyTo(output)
+                    output.fd.sync()
+                }
+            }
+            tempFile.delete()
+            true
+        }.getOrDefault(false)
+
+        if (!moved || !finalFile.exists() || !finalFile.canRead() || finalFile.length() <= 0L) {
+            throw PermanentDownloadException("Failed to finalize downloaded file")
+        }
+
+        markCompletedIdempotent(episodeId, finalFile, entry)
+    }
+
+    private suspend fun markCompletedIdempotent(
+        episodeId: String,
+        finalFile: File,
+        entry: DownloadEntry
+    ) {
+        if (!completedDownloadIds.add(episodeId)) return
+        val latest = downloadDao.getDownload(episodeId) ?: entry
+        if (latest.downloadStatus == "COMPLETED" && isCompletedDownloadValid(latest)) return
+        val finalSize = finalFile.length()
+        downloadDao.upsertDownload(
+            latest.copy(
+                downloadStatus = "COMPLETED",
+                downloadedBytes = finalSize,
+                totalBytes = finalSize,
+                localFilePath = finalFile.absolutePath,
+                errorMessage = null
+            )
+        )
+        savePendingSubtitles(episodeId, finalFile)
+        refreshStorageStats()
     }
 
     private fun sanitizeDownloadHeaders(url: String, headers: List<List<String>>): List<List<String>> {
@@ -610,7 +717,8 @@ class DownloadManager private constructor(
     ) = withContext(Dispatchers.IO) {
         val body = response.body ?: throw IllegalStateException("Empty download response body")
         val contentLength = body.contentLength()
-        val totalBytes = if (contentLength > 0L) alreadyDownloaded + contentLength else alreadyDownloaded
+        // Never treat unknown contentLength (-1L) as alreadyDownloaded (which causes fake 100% progress!)
+        val totalBytes = if (contentLength > 0L) alreadyDownloaded + contentLength else 0L
 
         val output = if (alreadyDownloaded > 0L) {
             RandomAccessFile(tempFile, "rw").apply { seek(alreadyDownloaded) }
@@ -632,9 +740,6 @@ class DownloadManager private constructor(
             while (true) {
                 val currentJob = activeJobs[episodeId]
                 if (currentJob == null || !currentJob.isActive) {
-                    // Download paused or cancelled
-                    output.close()
-                    inputStream.close()
                     return@withContext
                 }
 
@@ -670,47 +775,21 @@ class DownloadManager private constructor(
                 }
             }
 
+            if (output is RandomAccessFile) {
+                output.fd.sync()
+            } else if (output is FileOutputStream) {
+                output.flush()
+                output.fd.sync()
+            }
             output.close()
             inputStream.close()
 
-            downloadDao.updateProgress(episodeId, "DOWNLOADING", currentDownloaded, totalBytes)
             updateLiveProgress(episodeId, currentDownloaded, totalBytes, currentSpeed)
-
-            // Completion: only publish a non-empty file. A successful HTTP response alone is
-            // not sufficient evidence that a playable media file was downloaded.
-            if (tempFile.exists() && tempFile.length() > 0L) {
-                if (finalFile.exists()) finalFile.delete()
-                val renamed = tempFile.renameTo(finalFile)
-                if (renamed && finalFile.exists() && finalFile.length() > 0L) {
-                    downloadDao.upsertDownload(
-                        entry.copy(
-                            downloadStatus = "COMPLETED",
-                            downloadedBytes = finalFile.length(),
-                            totalBytes = finalFile.length(),
-                            localFilePath = finalFile.absolutePath,
-                            errorMessage = null
-                        )
-                    )
-                    savePendingSubtitles(episodeId, finalFile)
-                } else {
-                    downloadDao.upsertDownload(
-                        entry.copy(
-                            downloadStatus = "FAILED",
-                            errorMessage = "Failed to finalize downloaded file"
-                        )
-                    )
-                }
-            } else {
-                downloadDao.upsertDownload(
-                    entry.copy(
-                        downloadStatus = "FAILED",
-                        errorMessage = "Downloaded file is empty or unavailable"
-                    )
-                )
-            }
+            verifyAndFinalizeFile(episodeId, tempFile, finalFile, totalBytes, entry)
         } finally {
             try { output.close() } catch (_: Exception) {}
             try { inputStream.close() } catch (_: Exception) {}
+            try { response.close() } catch (_: Exception) {}
         }
     }
 
@@ -720,7 +799,7 @@ class DownloadManager private constructor(
         pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
         scope.launch {
             val current = downloadDao.getDownload(episodeId)
-            if (current != null && (current.downloadStatus == "DOWNLOADING" || current.downloadStatus == "RESUMING" || current.downloadStatus == "SAVING_TO_STORAGE")) {
+            if (current != null && current.downloadStatus in setOf("QUEUED", "PENDING_RESOLUTION", "DOWNLOADING", "RESUMING", "SAVING_TO_STORAGE")) {
                 downloadDao.upsertDownload(current.copy(downloadStatus = "PAUSED"))
             }
             removeLiveProgress(episodeId)
@@ -734,13 +813,14 @@ class DownloadManager private constructor(
         scope.launch {
             val current = downloadDao.getDownload(episodeId)
             if (current != null) {
-                // Delete internal temp file if any
+                // Delete internal temp file if any (matching exact folder structure)
                 val mediaDir = getAppPrivateMediaDir()
                 val isMovie = current.mediaType.equals("movie", ignoreCase = true) ||
                     current.seasonNumber == 0 || current.id.startsWith("movie_")
-                val sanitizedAnime = current.animeId.replace(Regex("[^a-zA-Z0-9_]"), "_")
-                val baseName = if (isMovie) "${sanitizedAnime}_movie" else "${sanitizedAnime}_s${current.seasonNumber}_e${current.episodeNumber}"
-                val tempFile = File(mediaDir, "$baseName.tmp")
+                val sanitizedAnime = current.animeTitle.ifBlank { current.animeId }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
+                val epLabel = if (isMovie) "Movie" else "Episode_${current.episodeNumber.toString().padStart(2, '0')}"
+                val baseName = if (isMovie) sanitizedAnime else "Episode_${current.episodeNumber.toString().padStart(2, '0')}"
+                val tempFile = File(File(mediaDir, "$sanitizedAnime/$epLabel"), "$baseName.tmp")
                 if (tempFile.exists()) tempFile.delete()
                 if (current.downloadStatus != "COMPLETED") {
                     publicVideoWriter.deleteCommittedVideo(current.publicMediaUri, null)
@@ -780,14 +860,23 @@ class DownloadManager private constructor(
     ) {
         var attempt = 0
         while (true) {
+            if (completedDownloadIds.contains(episodeId)) return
+            val dbStatus = downloadDao.getDownload(episodeId)?.downloadStatus
+            if (dbStatus in setOf("COMPLETED", "PAUSED", "CANCELLED")) return
             try {
                 executePublicMediaDownloadAttempt(episodeId, url, headers, entry, isMovie, protocolHint)
                 return
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
                 throw cancelled
+            } catch (permanent: PermanentDownloadException) {
+                pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
+                throw permanent
             } catch (interrupted: IOException) {
                 pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
+                if (completedDownloadIds.contains(episodeId)) return
+                val latestStatus = downloadDao.getDownload(episodeId)?.downloadStatus
+                if (latestStatus in setOf("COMPLETED", "PAUSED", "CANCELLED")) return
                 if (attempt >= MAX_INTERRUPTED_RETRIES) throw interrupted
                 attempt++
                 Log.w(
@@ -932,30 +1021,38 @@ class DownloadManager private constructor(
                 return@withContext
             }
 
-            downloadDao.updateProgress(episodeId, "SAVING_TO_STORAGE", currentDownloaded, totalBytes.coerceAtLeast(currentDownloaded))
+            if (totalBytes > 0L && currentDownloaded < totalBytes) {
+                pendingPublicRecords.remove(episodeId)
+                publicVideoWriter.cleanupPendingVideo(pendingRecord)
+                throw IOException("Incomplete download ($currentDownloaded / $totalBytes bytes)")
+            }
+
+            downloadDao.updateProgress(episodeId, "VERIFYING", currentDownloaded, totalBytes.coerceAtLeast(currentDownloaded))
 
             val committed = publicVideoWriter.commitPendingVideo(pendingRecord, currentDownloaded)
             pendingPublicRecords.remove(episodeId)
             committed.onSuccess { record ->
-                downloadDao.upsertDownload(
-                    entry.copy(
-                        downloadStatus = "COMPLETED",
-                        downloadedBytes = record.byteSize,
-                        totalBytes = record.byteSize,
-                        localFilePath = record.filePathOrNull,
-                        storageDestination = DownloadDestination.PUBLIC_MEDIA_STORAGE.name,
-                        publicMediaUri = record.uriString,
-                        publicRelativePath = record.relativePath,
-                        errorMessage = null
+                if (completedDownloadIds.add(episodeId)) {
+                    downloadDao.upsertDownload(
+                        entry.copy(
+                            downloadStatus = "COMPLETED",
+                            downloadedBytes = record.byteSize,
+                            totalBytes = record.byteSize,
+                            localFilePath = record.filePathOrNull,
+                            storageDestination = DownloadDestination.PUBLIC_MEDIA_STORAGE.name,
+                            publicMediaUri = record.uriString,
+                            publicRelativePath = record.relativePath,
+                            errorMessage = null
+                        )
                     )
-                )
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching {
-                        android.widget.Toast.makeText(
-                            context,
-                            DownloadUiStatus.PUBLIC_MOVIES_SUCCESS_MESSAGE,
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        runCatching {
+                            android.widget.Toast.makeText(
+                                context,
+                                DownloadUiStatus.PUBLIC_MOVIES_SUCCESS_MESSAGE,
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
                 }
             }.onFailure { err ->

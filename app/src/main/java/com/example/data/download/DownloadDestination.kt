@@ -11,13 +11,15 @@ object DownloadUiStatus {
     const val PUBLIC_PICTURES_RELATIVE_PATH = "Pictures/ProphecyVerse/"
 
     fun labelFor(rawStatus: String?): String = when (rawStatus?.trim()?.uppercase()) {
-        "PENDING_RESOLUTION", "WAITING_FOR_SOURCE" -> "Preparing Download"
+        "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE" -> "Queued"
         "RESUMING" -> "Download Resuming"
         "DOWNLOADING" -> "Downloading"
+        "VERIFYING" -> "Verifying File"
         "PAUSED" -> "Download Paused"
+        "CANCELLED" -> "Download Cancelled"
         "SAVING_TO_STORAGE" -> "Saving to Mobile Storage"
         "COMPLETED" -> "Download Completed"
         "FAILED" -> "Download Failed"
-        else -> rawStatus?.ifBlank { "Preparing Download" } ?: "Preparing Download"
+        else -> rawStatus?.ifBlank { "Queued" } ?: "Queued"
     }
 }

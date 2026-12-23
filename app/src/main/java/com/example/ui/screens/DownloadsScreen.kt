@@ -741,10 +741,18 @@ private fun ActiveDownloadCard(
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
-    val downloaded = live?.downloadedBytes ?: item.downloadedBytes
-    val total = live?.totalBytes?.takeIf { it > 0L } ?: item.totalBytes
-    val progress = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else (item.progressPercent / 100f)
-    val pct = (progress * 100f).toInt().coerceIn(0, 100)
+    val downloaded = (live?.downloadedBytes ?: item.downloadedBytes).coerceAtLeast(0L)
+    val total = (live?.totalBytes?.takeIf { it > 0L } ?: item.totalBytes).coerceAtLeast(0L)
+    val hasKnownTotal = total > 0L
+    val isVerifying = item.downloadStatus in setOf("VERIFYING", "SAVING_TO_STORAGE")
+    val rawPct = if (hasKnownTotal) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+    val pct = when {
+        item.downloadStatus == "COMPLETED" -> 100
+        isVerifying -> 100
+        hasKnownTotal -> rawPct.coerceAtMost(99)
+        else -> 0
+    }
+    val progress = (pct / 100f).coerceIn(0f, 1f)
 
     Surface(
         shape = RoundedCornerShape(10.dp),
@@ -796,30 +804,59 @@ private fun ActiveDownloadCard(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(2.dp)),
-                color = if (item.downloadStatus == "FAILED") ErrorRed else com.example.ui.theme.LocalAppThemePalette.current.brandBright,
-                trackColor = SurfaceHighlight
-            )
+            if (!hasKnownTotal && item.downloadStatus in setOf("QUEUED", "PENDING_RESOLUTION", "RESUMING", "DOWNLOADING")) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                    trackColor = SurfaceHighlight
+                )
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = if (item.downloadStatus == "FAILED") ErrorRed else com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                    trackColor = SurfaceHighlight
+                )
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "${DownloadUiStatus.labelFor(item.downloadStatus)} • $pct%",
+                    text = if (hasKnownTotal || isVerifying || item.downloadStatus == "COMPLETED") {
+                        "${DownloadUiStatus.labelFor(item.downloadStatus)} • $pct%"
+                    } else {
+                        DownloadUiStatus.labelFor(item.downloadStatus)
+                    },
                     color = if (item.downloadStatus == "FAILED") ErrorRed else com.example.ui.theme.LocalAppThemePalette.current.brandBright,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "${Formatter.formatFileSize(context, downloaded)} / ${Formatter.formatFileSize(context, total)}",
+                    text = if (hasKnownTotal) {
+                        "${Formatter.formatFileSize(context, downloaded)} / ${Formatter.formatFileSize(context, total)}"
+                    } else {
+                        "${Formatter.formatFileSize(context, downloaded)} / Unknown"
+                    },
                     color = TextMuted,
                     fontSize = 11.sp
+                )
+            }
+            if (item.downloadStatus == "FAILED" && !item.errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = item.errorMessage,
+                    color = ErrorRed,
+                    fontSize = 11.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

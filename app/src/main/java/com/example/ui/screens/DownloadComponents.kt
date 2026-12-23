@@ -114,7 +114,7 @@ fun CompactDownloadActionRow(
             shape = RoundedCornerShape(18.dp),
             color = when (download?.downloadStatus) {
                 "COMPLETED" -> PlayableGreen.copy(alpha = 0.15f)
-                "DOWNLOADING" -> AccentCyan.copy(alpha = 0.15f)
+                "DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "RESUMING", "VERIFYING" -> AccentCyan.copy(alpha = 0.15f)
                 "PAUSED" -> AccentGold.copy(alpha = 0.15f)
                 "FAILED" -> ErrorRed.copy(alpha = 0.15f)
                 else -> SurfaceVariantDark
@@ -123,7 +123,7 @@ fun CompactDownloadActionRow(
                 1.dp,
                 when (download?.downloadStatus) {
                     "COMPLETED" -> PlayableGreen
-                    "DOWNLOADING" -> AccentCyan
+                    "DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "RESUMING", "VERIFYING" -> AccentCyan
                     "PAUSED" -> AccentGold
                     "FAILED" -> ErrorRed
                     else -> SurfaceHighlight
