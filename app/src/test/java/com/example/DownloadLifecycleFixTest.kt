@@ -53,7 +53,7 @@ class DownloadLifecycleFixTest {
 
     private fun fakePlayback(url: String): VerifiedEpisodePlayback {
         val src = ProphecySourceDto(id = "src_1", quality = "1080p", language = "English")
-        val play = DirectPlayData(playbackUrl = url, urlType = "mp4", headers = emptyList())
+        val play = DirectPlayData(sourceId = "src_1", playbackUrl = url, urlType = "mp4", headers = emptyList())
         return VerifiedEpisodePlayback(source = src, directData = play, candidates = listOf(src))
     }
 
