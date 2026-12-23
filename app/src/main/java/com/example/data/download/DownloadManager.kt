@@ -811,12 +811,21 @@ class DownloadManager private constructor(
         // Buffered I/O: the raw FileOutputStream/RandomAccessFile issued one syscall per
         // 64 KiB chunk straight from the network loop. Buffering both sides (256 KiB out,
         // 64 KiB in) coalesces writes without loading the video into RAM.
-        val rawOutput = if (alreadyDownloaded > 0L) {
+        // RandomAccessFile is Closeable but not an OutputStream, so wrap its channel
+        // via FileOutputStream(fd) after seeking — writes continue at the resume offset.
+        val rawOutput: java.io.Closeable = if (alreadyDownloaded > 0L) {
             RandomAccessFile(tempFile, "rw").apply { seek(alreadyDownloaded) }
         } else {
             FileOutputStream(tempFile)
         }
-        val output: java.io.OutputStream = BufferedOutputStream(rawOutput, BUFFER_SIZE_BYTES)
+        val output: java.io.OutputStream = BufferedOutputStream(
+            when (val r = rawOutput) {
+                is RandomAccessFile -> FileOutputStream(r.fd)
+                is FileOutputStream -> r
+                else -> throw IllegalStateException("Unexpected download output type")
+            },
+            BUFFER_SIZE_BYTES
+        )
 
         var currentDownloaded = alreadyDownloaded
         val buffer = ByteArray(BUFFER_SIZE_BYTES)
