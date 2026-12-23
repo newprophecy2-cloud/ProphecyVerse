@@ -28,6 +28,7 @@ object StreamingSegmentDownloader {
     private const val TAG = "SegmentDownloader"
 
     class UnsupportedDrmException(message: String) : IOException(message)
+    class NonRetryableStreamException(message: String) : IOException(message)
 
     data class TrackInspection(
         val hasVideo: Boolean,
@@ -139,12 +140,8 @@ object StreamingSegmentDownloader {
             // Mux separate video + audio into tempFile preserving original PTS timestamps
             val muxedOk = muxStreamsToMp4(videoTmp, audioTmp, tempFile)
             if (!muxedOk) {
-                throw IOException("Failed to mux downloaded audio and video tracks into MP4")
+                throw NonRetryableStreamException("Failed to mux downloaded audio and video tracks into MP4")
             }
-            videoTmp.delete()
-            File("${videoTmp.absolutePath}.segmeta").delete()
-            audioTmp.delete()
-            File("${audioTmp.absolutePath}.segmeta").delete()
         } else {
             // Normalize single muxed stream (e.g. .ts or fragmented .mp4) into clean MP4 when supported
             val remuxedTmp = File("${tempFile.absolutePath}.mux")
@@ -160,18 +157,27 @@ object StreamingSegmentDownloader {
         }
 
         if (!tempFile.exists() || tempFile.length() <= 0L) {
-            throw IOException("Downloaded stream file is empty")
+            throw NonRetryableStreamException("Downloaded stream file is empty")
         }
 
         val tracks = inspectTracks(tempFile)
         if (audioStream != null && !tracks.hasAudio) {
-            throw IOException("Downloaded file is missing expected audio track")
+            throw NonRetryableStreamException("Downloaded file is missing expected audio track")
         }
 
         if (finalFile.exists()) finalFile.delete()
         if (!tempFile.renameTo(finalFile)) {
             tempFile.copyTo(finalFile, overwrite = true)
             tempFile.delete()
+        }
+        // Clean up segment temp files and DONE markers only AFTER finalFile is verified & moved
+        if (audioStream != null && audioTmp != null) {
+            videoTmp.delete()
+            File("${videoTmp.absolutePath}.segmeta").delete()
+            audioTmp.delete()
+            File("${audioTmp.absolutePath}.segmeta").delete()
+        } else {
+            File("${tempFile.absolutePath}.segmeta").delete()
         }
         finalFile.length()
     }
@@ -193,8 +199,15 @@ object StreamingSegmentDownloader {
         var streamBytes = 0L
 
         if (outFile.exists() && metaFile.exists()) {
-            val parts = runCatching { metaFile.readText().trim().split(":") }.getOrNull()
-            if (parts != null && parts.size == 2) {
+            val rawMeta = runCatching { metaFile.readText().trim() }.getOrNull().orEmpty()
+            if (rawMeta.startsWith("DONE:")) {
+                val savedBytes = rawMeta.removePrefix("DONE:").toLongOrNull() ?: 0L
+                if (savedBytes > 0L && outFile.length() == savedBytes) {
+                    return savedBytes
+                }
+            }
+            val parts = rawMeta.split(":")
+            if (parts.size == 2) {
                 val savedIdx = parts[0].toIntOrNull() ?: 0
                 val savedBytes = parts[1].toLongOrNull() ?: 0L
                 if (savedIdx in 1 until totalSegments && outFile.length() == savedBytes) {
@@ -238,14 +251,19 @@ object StreamingSegmentDownloader {
                     lastSpeedAt = now
                 }
                 val doneSegs = (baseSegmentsDone + idx + 1).coerceAtLeast(1)
+                val remainingSegs = (totalSegmentsOverall - doneSegs).coerceAtLeast(0)
                 val totalBytesSoFar = baseBytesDone + streamBytes
                 val avgSegSize = (totalBytesSoFar / doneSegs).coerceAtLeast(64L * 1024L)
-                val estimatedTotal = (avgSegSize * totalSegmentsOverall).coerceAtLeast(totalBytesSoFar)
+                // Keep estimatedTotal strictly > totalBytesSoFar while segments remain so progress never hits 100% early
+                val estimatedTotal = maxOf(
+                    avgSegSize * totalSegmentsOverall,
+                    totalBytesSoFar + remainingSegs.toLong() * 16_384L
+                )
                 onProgress(totalBytesSoFar, estimatedTotal, currentSpeed)
             }
             out.flush()
         }
-        metaFile.delete()
+        metaFile.writeText("DONE:$streamBytes")
         return streamBytes
     }
 
@@ -623,13 +641,31 @@ object StreamingSegmentDownloader {
     }
 
     private fun fetchBytes(client: OkHttpClient, url: String, headers: List<List<String>>): ByteArray {
-        val req = Request.Builder().url(url).apply {
-            headers.forEach { if (it.size >= 2) header(it[0], it[1]) }
-        }.get().build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            return resp.body?.bytes() ?: ByteArray(0)
+        var lastError: IOException? = null
+        for (attempt in 1..3) {
+            try {
+                val req = Request.Builder().url(url).apply {
+                    headers.forEach { if (it.size >= 2) header(it[0], it[1]) }
+                }.get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        if (resp.code in setOf(400, 401, 403, 404, 410)) {
+                            throw NonRetryableStreamException("HTTP ${resp.code}")
+                        }
+                        throw IOException("HTTP ${resp.code}")
+                    }
+                    return resp.body?.bytes() ?: ByteArray(0)
+                }
+            } catch (nonRetryable: NonRetryableStreamException) {
+                throw nonRetryable
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt < 3) {
+                    runCatching { Thread.sleep(400L * attempt) }
+                }
+            }
         }
+        throw lastError ?: IOException("Failed to fetch segment")
     }
 
     private fun decryptAes128(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray {

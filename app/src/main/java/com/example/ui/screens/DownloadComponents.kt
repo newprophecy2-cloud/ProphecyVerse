@@ -705,14 +705,28 @@ private fun CurrentEpisodeDownloadContent(
                     }
                 }
 
-                download.downloadStatus == "DOWNLOADING" || download.downloadStatus == "PENDING_RESOLUTION" || download.downloadStatus == "WAITING_FOR_SOURCE" -> {
-                    val progressFloat = (download.progressPercent / 100f).coerceIn(0f, 1f)
-                    LinearProgressIndicator(
-                        progress = { progressFloat },
-                        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                        color = AccentCyan,
-                        trackColor = SurfaceHighlight
-                    )
+                download.downloadStatus in setOf("DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE", "RESUMING", "VERIFYING", "SAVING_TO_STORAGE") -> {
+                    val isVerifying = download.downloadStatus in setOf("VERIFYING", "SAVING_TO_STORAGE")
+                    val hasKnownTotal = download.totalBytes > 0L
+                    val displayPct = when {
+                        isVerifying -> 100
+                        hasKnownTotal -> download.progressPercent.coerceIn(0, 99)
+                        else -> 0
+                    }
+                    if (!hasKnownTotal && !isVerifying) {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = AccentCyan,
+                            trackColor = SurfaceHighlight
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            progress = { (displayPct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            color = AccentCyan,
+                            trackColor = SurfaceHighlight
+                        )
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -720,7 +734,11 @@ private fun CurrentEpisodeDownloadContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "${download.progressPercent}% • ${download.formattedSpeed}",
+                            text = if (hasKnownTotal || isVerifying) {
+                                "$displayPct% • ${DownloadUiStatus.labelFor(download.downloadStatus)}"
+                            } else {
+                                DownloadUiStatus.labelFor(download.downloadStatus)
+                            },
                             color = AccentCyan,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold
@@ -728,7 +746,7 @@ private fun CurrentEpisodeDownloadContent(
                         val downloadedStr = Formatter.formatFileSize(context, download.downloadedBytes)
                         val totalStr = Formatter.formatFileSize(context, download.totalBytes)
                         Text(
-                            text = if (download.totalBytes > 0) "$downloadedStr / $totalStr" else downloadedStr,
+                            text = if (hasKnownTotal) "$downloadedStr / $totalStr" else downloadedStr,
                             color = TextMuted,
                             fontSize = 11.sp
                         )
@@ -1136,7 +1154,9 @@ private fun QueueDownloadsContent(
         return
     }
 
-    val activeCount = downloads.count { it.downloadStatus == "DOWNLOADING" || it.downloadStatus == "PENDING_RESOLUTION" || it.downloadStatus == "WAITING_FOR_SOURCE" }
+    val activeCount = downloads.count {
+        it.downloadStatus in setOf("DOWNLOADING", "QUEUED", "PENDING_RESOLUTION", "WAITING_FOR_SOURCE", "RESUMING", "VERIFYING", "SAVING_TO_STORAGE")
+    }
     val pausedCount = downloads.count { it.downloadStatus == "PAUSED" }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -1183,9 +1203,17 @@ private fun QueueDownloadsContent(
         ) {
             items(downloads, key = { it.id }) { item ->
                 val live = liveProgressMap[item.id]
-                val currentPct = if (live != null && live.totalBytes > 0) {
-                    ((live.downloadedBytes.toFloat() / live.totalBytes) * 100).toInt()
-                } else item.progressPercent
+                val rawPct = if (live != null && live.totalBytes > 0L) {
+                    ((live.downloadedBytes * 100L) / live.totalBytes).toInt().coerceIn(0, 100)
+                } else if (item.totalBytes > 0L) {
+                    item.progressPercent.coerceIn(0, 100)
+                } else {
+                    0
+                }
+                val currentPct = when {
+                    item.downloadStatus in setOf("COMPLETED", "VERIFYING", "SAVING_TO_STORAGE") -> 100
+                    else -> rawPct.coerceAtMost(99)
+                }
 
                 Card(
                     shape = RoundedCornerShape(10.dp),

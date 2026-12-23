@@ -358,33 +358,25 @@ class DownloadManager private constructor(
                 if (targetDestination == DownloadDestination.PUBLIC_MEDIA_STORAGE) {
                     // Clean up any stale pending public record before starting/retrying so no duplicates linger.
                     pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
-                    executePublicMediaDownloadLoop(
-                        episodeId = episodeId,
-                        url = targetUrl,
-                        headers = headers,
-                        entry = existing,
-                        isMovie = isMovie,
-                        protocolHint = protocolHint
-                    )
-                } else {
-                    // App-private target file organized by Title / Episode folder
-                    val sanitizedAnime = animeTitle.ifBlank { animeId }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
-                    val epLabel = if (isMovie) "Movie" else "Episode_${episodeNumber.toString().padStart(2, '0')}"
-                    val episodeDir = File(mediaDir, "$sanitizedAnime/$epLabel").apply { mkdirs() }
-                    val baseName = if (isMovie) sanitizedAnime else "Episode_${episodeNumber.toString().padStart(2, '0')}"
-                    val finalFile = File(episodeDir, "$baseName.mp4")
-                    val tempFile = File(episodeDir, "$baseName.tmp")
-
-                    executeDownloadLoop(
-                        episodeId = episodeId,
-                        url = targetUrl,
-                        headers = headers,
-                        tempFile = tempFile,
-                        finalFile = finalFile,
-                        entry = existing,
-                        protocolHint = protocolHint
-                    )
                 }
+                // Download & verify into tempFile -> finalFile first so both INTERNAL and PUBLIC_MEDIA_STORAGE
+                // get full HTTP 206 Range resume, 416 100%-complete protection, and HLS/DASH support.
+                val sanitizedAnime = animeTitle.ifBlank { animeId }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
+                val epLabel = if (isMovie) "Movie" else "Episode_${episodeNumber.toString().padStart(2, '0')}"
+                val episodeDir = File(mediaDir, "$sanitizedAnime/$epLabel").apply { mkdirs() }
+                val baseName = if (isMovie) sanitizedAnime else "Episode_${episodeNumber.toString().padStart(2, '0')}"
+                val finalFile = File(episodeDir, "$baseName.mp4")
+                val tempFile = File(episodeDir, "$baseName.tmp")
+
+                executeDownloadLoop(
+                    episodeId = episodeId,
+                    url = targetUrl,
+                    headers = headers,
+                    tempFile = tempFile,
+                    finalFile = finalFile,
+                    entry = existing,
+                    protocolHint = protocolHint
+                )
             } catch (e: Exception) {
                 Log.e(TAG, "Download error for $episodeId", e)
                 pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
@@ -433,6 +425,8 @@ class DownloadManager private constructor(
                 throw cancelled
             } catch (permanent: PermanentDownloadException) {
                 throw permanent
+            } catch (nonRetryable: StreamingSegmentDownloader.NonRetryableStreamException) {
+                throw nonRetryable
             } catch (interrupted: IOException) {
                 if (completedDownloadIds.contains(episodeId)) return
                 val latestStatus = downloadDao.getDownload(episodeId)?.downloadStatus
@@ -675,6 +669,69 @@ class DownloadManager private constructor(
         val latest = downloadDao.getDownload(episodeId) ?: entry
         if (latest.downloadStatus == "COMPLETED" && isCompletedDownloadValid(latest)) return
         val finalSize = finalFile.length()
+
+        if (latest.storageDestination == DownloadDestination.PUBLIC_MEDIA_STORAGE.name) {
+            val isMovie = latest.mediaType.equals("movie", ignoreCase = true) ||
+                latest.seasonNumber == 0 || episodeId.startsWith("movie_")
+            val mimeType = "video/mp4"
+            val displayName = DownloadDestinationPolicy.buildPublicDisplayName(
+                animeTitle = latest.animeTitle,
+                seasonNumber = latest.seasonNumber,
+                episodeNumber = latest.episodeNumber,
+                quality = latest.quality,
+                isMovie = isMovie,
+                mimeType = mimeType
+            )
+            val pendingRecord = publicVideoWriter.createPendingVideo(displayName, mimeType).getOrElse { err ->
+                completedDownloadIds.remove(episodeId)
+                throw PermanentDownloadException(err.message ?: "Unable to create MediaStore record in Movies/ProphecyVerse/")
+            }
+            pendingPublicRecords[episodeId] = pendingRecord
+            try {
+                publicVideoWriter.openOutputStream(pendingRecord).use { out ->
+                    finalFile.inputStream().use { input ->
+                        input.copyTo(out)
+                        out.flush()
+                    }
+                }
+                val committed = publicVideoWriter.commitPendingVideo(pendingRecord, finalSize)
+                pendingPublicRecords.remove(episodeId)
+                val record = committed.getOrElse { err ->
+                    publicVideoWriter.cleanupPendingVideo(pendingRecord)
+                    completedDownloadIds.remove(episodeId)
+                    throw PermanentDownloadException(err.message ?: "Failed to save video to Movies/ProphecyVerse/")
+                }
+                finalFile.delete()
+                downloadDao.upsertDownload(
+                    latest.copy(
+                        downloadStatus = "COMPLETED",
+                        downloadedBytes = record.byteSize,
+                        totalBytes = record.byteSize,
+                        localFilePath = record.filePathOrNull,
+                        storageDestination = DownloadDestination.PUBLIC_MEDIA_STORAGE.name,
+                        publicMediaUri = record.uriString,
+                        publicRelativePath = record.relativePath,
+                        errorMessage = null
+                    )
+                )
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching {
+                        android.widget.Toast.makeText(
+                            context,
+                            DownloadUiStatus.PUBLIC_MOVIES_SUCCESS_MESSAGE,
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                refreshStorageStats()
+                return
+            } catch (e: Exception) {
+                pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
+                completedDownloadIds.remove(episodeId)
+                throw e
+            }
+        }
+
         downloadDao.upsertDownload(
             latest.copy(
                 downloadStatus = "COMPLETED",
