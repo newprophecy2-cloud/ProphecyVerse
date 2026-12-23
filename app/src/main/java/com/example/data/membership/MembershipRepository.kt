@@ -608,9 +608,48 @@ class MembershipRepository private constructor(private val context: Context) {
                 maxDevicesPremium = dev?.optInt("maxDevicesPremium", 3),
                 maxDevicesNpVip = dev?.optInt("maxDevicesNpVip", 5)
             ),
+            saveInPhoneStorageConfig = (obj.optJSONObject("saveInPhoneStorageConfig")
+                ?: obj.optJSONObject("saveInPhoneStorage")).let { sc ->
+                SaveInPhoneStorageConfig(
+                    globalEnabled = sc?.optBoolean("globalEnabled", sc.optBoolean("enabled", true)) ?: true,
+                    premiumEnabled = sc?.optBoolean("premiumEnabled", true) ?: true,
+                    npVipEnabled = sc?.optBoolean("npVipEnabled", true) ?: true
+                )
+            },
             featureSpecs = features,
             npVipInfoSummary = obj.optString("npVipInfoSummary")
         )
+    }
+
+    fun canUseSaveInPhoneStorage(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val ent = _entitlement.value
+        if (!ent.isAuthoritative || ent.effectiveStatus(nowMs) != MembershipStatus.ACTIVE) {
+            return false
+        }
+        val tier = ent.effectiveTier(nowMs)
+        return _dynamicConfig.value.saveInPhoneStorageConfig.isTierEligible(tier)
+    }
+
+    suspend fun verifySaveInPhoneStorageEligibility(): Result<Unit> {
+        refreshAll(forceConfigRefresh = true)
+        val ent = _entitlement.value
+        val cfg = _dynamicConfig.value.saveInPhoneStorageConfig
+        if (!cfg.globalEnabled) {
+            return Result.failure(IllegalStateException("Save in Phone Storage is currently disabled by Admin."))
+        }
+        if (!ent.isAuthoritative || ent.effectiveStatus() != MembershipStatus.ACTIVE) {
+            return Result.failure(IllegalStateException("Premium or NP-VIP membership is required."))
+        }
+        val tier = ent.effectiveTier()
+        if (!cfg.isTierEligible(tier)) {
+            val msg = when (tier) {
+                MembershipTier.NORMAL -> "Upgrade to Premium or NP-VIP to save videos in phone storage."
+                MembershipTier.PREMIUM -> "Save in Phone Storage is currently disabled for Premium users."
+                MembershipTier.NP_VIP -> "Save in Phone Storage is currently disabled for NP users."
+            }
+            return Result.failure(IllegalStateException(msg))
+        }
+        return Result.success(Unit)
     }
 
     private fun parseStoreItems(arr: org.json.JSONArray?): List<RedeemStoreItem> {

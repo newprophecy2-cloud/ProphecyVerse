@@ -1,6 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Context
+import android.net.Uri
 import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -38,14 +43,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +72,8 @@ import coil.compose.AsyncImage
 import com.example.data.download.DownloadManager
 import com.example.data.download.DownloadUiStatus
 import com.example.data.local.DownloadEntry
+import com.example.data.membership.MembershipRepository
+import com.example.data.membership.MembershipStatus
 import com.example.ui.components.EmptyState
 import com.example.ui.components.MovieBoxUnderlineTabBar
 import com.example.ui.theme.AccentGold
@@ -77,6 +87,12 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.viewmodels.DownloadsViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
 
 data class DownloadSeasonGroup(
     val seasonNumber: Int,
@@ -134,6 +150,17 @@ fun DownloadsScreen(
     onGoToMangaDownloads: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val membershipRepo = remember(context) { MembershipRepository.getInstance(context) }
+    val entitlement by membershipRepo.entitlement.collectAsStateWithLifecycle()
+    val dynamicConfig by membershipRepo.dynamicConfig.collectAsStateWithLifecycle()
+
+    val canSaveToPhoneStorage = remember(entitlement, dynamicConfig) {
+        entitlement.isAuthoritative &&
+            entitlement.effectiveStatus() == MembershipStatus.ACTIVE &&
+            dynamicConfig.saveInPhoneStorageConfig.isTierEligible(entitlement.effectiveTier())
+    }
+
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val completedDownloads by viewModel.completedDownloads.collectAsStateWithLifecycle()
     val storageStats by viewModel.storageStats.collectAsStateWithLifecycle()
@@ -141,6 +168,59 @@ fun DownloadsScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0: Downloaded, 1: Downloading
     var itemToDelete by remember { mutableStateOf<DownloadEntry?>(null) }
+    var pendingSaveEntry by remember { mutableStateOf<DownloadEntry?>(null) }
+    var savingItemId by remember { mutableStateOf<String?>(null) }
+    var savingProgress by remember { mutableFloatStateOf(0f) }
+    var saveFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("video/mp4")
+    ) { destUri: Uri? ->
+        val entry = pendingSaveEntry
+        pendingSaveEntry = null
+        if (destUri == null || entry == null) {
+            if (entry != null) {
+                saveFeedback = false to "Save cancelled."
+            }
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            savingItemId = entry.id
+            savingProgress = 0f
+            saveFeedback = null
+            val res = copyDownloadedVideoToSafUri(
+                context = context,
+                entry = entry,
+                destUri = destUri,
+                onProgress = { pct -> savingProgress = pct }
+            )
+            savingItemId = null
+            res.onSuccess {
+                saveFeedback = true to "Saved ${entry.animeTitle} (S${entry.seasonNumber} E${entry.episodeNumber}) to Phone Storage."
+            }.onFailure { err ->
+                saveFeedback = false to (err.message ?: "Unable to save video to phone storage.")
+            }
+        }
+    }
+
+    val onRequestSaveToPhoneStorage: (DownloadEntry) -> Unit = { entry ->
+        if (savingItemId == null) {
+            scope.launch {
+                saveFeedback = null
+                val check = membershipRepo.verifySaveInPhoneStorageEligibility()
+                check.onSuccess {
+                    if (!canAccessDownloadedVideo(context, entry)) {
+                        saveFeedback = false to "Downloaded video file is missing or inaccessible."
+                    } else {
+                        pendingSaveEntry = entry
+                        createDocumentLauncher.launch(suggestedExportFileName(entry))
+                    }
+                }.onFailure { err ->
+                    saveFeedback = false to (err.message ?: "Not eligible to save to phone storage.")
+                }
+            }
+        }
+    }
 
     val groupedCompleted = remember(completedDownloads) {
         groupDownloads(completedDownloads)
@@ -235,6 +315,33 @@ fun DownloadsScreen(
             }
         )
 
+        if (saveFeedback != null) {
+            val (isOk, msg) = saveFeedback!!
+            Surface(
+                color = if (isOk) Color(0xFF064E3B) else Color(0xFF7F1D1D),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = msg,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { saveFeedback = null }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+
         if (selectedTab == 0) {
             if (groupedCompleted.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -252,8 +359,12 @@ fun DownloadsScreen(
                     items(groupedCompleted, key = { it.animeId }) { group ->
                         AnimeDownloadGroupCard(
                             group = group,
+                            canSaveToPhoneStorage = canSaveToPhoneStorage,
+                            savingItemId = savingItemId,
+                            savingProgress = savingProgress,
                             onAnimeClick = { onAnimeClick(group.animeId) },
                             onPlayOffline = { item -> onPlayOffline(item.animeId, item.id) },
+                            onSaveToPhoneStorage = onRequestSaveToPhoneStorage,
                             onRequestDelete = { item -> itemToDelete = item }
                         )
                     }
@@ -329,8 +440,12 @@ fun DownloadsScreen(
 @Composable
 private fun AnimeDownloadGroupCard(
     group: DownloadAnimeGroup,
+    canSaveToPhoneStorage: Boolean,
+    savingItemId: String?,
+    savingProgress: Float,
     onAnimeClick: () -> Unit,
     onPlayOffline: (DownloadEntry) -> Unit,
+    onSaveToPhoneStorage: (DownloadEntry) -> Unit,
     onRequestDelete: (DownloadEntry) -> Unit
 ) {
     val context = LocalContext.current
@@ -409,7 +524,12 @@ private fun AnimeDownloadGroupCard(
                             seasonGroup.episodes.forEach { item ->
                                 OfflineEpisodeItemRow(
                                     item = item,
+                                    canSaveToPhoneStorage = canSaveToPhoneStorage,
+                                    isSaving = savingItemId == item.id,
+                                    savingProgress = if (savingItemId == item.id) savingProgress else 0f,
+                                    isAnySaving = savingItemId != null,
                                     onPlay = { onPlayOffline(item) },
+                                    onSaveToPhoneStorage = { onSaveToPhoneStorage(item) },
                                     onDelete = { onRequestDelete(item) }
                                 )
                             }
@@ -424,13 +544,21 @@ private fun AnimeDownloadGroupCard(
 @Composable
 private fun OfflineEpisodeItemRow(
     item: DownloadEntry,
+    canSaveToPhoneStorage: Boolean,
+    isSaving: Boolean,
+    savingProgress: Float,
+    isAnySaving: Boolean,
     onPlay: () -> Unit,
+    onSaveToPhoneStorage: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
     val sizeStr = Formatter.formatFileSize(context, item.totalBytes.coerceAtLeast(item.downloadedBytes))
+    val fileAccessible = remember(item.id, item.localFilePath, item.publicMediaUri, item.downloadStatus) {
+        canAccessDownloadedVideo(context, item)
+    }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
@@ -438,50 +566,169 @@ private fun OfflineEpisodeItemRow(
             .clickable { onPlay() }
             .padding(horizontal = 10.dp, vertical = 8.dp)
             .testTag("downloaded_card_${item.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Column(modifier = Modifier.weight(1f).testTag("downloaded_row_${item.id}")) {
-            Text(
-                text = "Ep ${item.episodeNumber}${if (!item.episodeTitle.isNullOrBlank()) ": ${item.episodeTitle}" else ""}",
-                color = TextPrimary,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = buildString {
-                    append("${item.quality ?: "HD"} • $sizeStr")
-                    if (item.isPublicMobileStorage) {
-                        append(" • ${DownloadUiStatus.PUBLIC_MOVIES_SUCCESS_MESSAGE}")
-                    }
-                },
-                color = if (item.isPublicMobileStorage) com.example.ui.theme.LocalAppThemePalette.current.brandBright else TextMuted,
-                fontSize = 10.sp
-            )
-        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).testTag("downloaded_row_${item.id}")) {
+                Text(
+                    text = "Ep ${item.episodeNumber}${if (!item.episodeTitle.isNullOrBlank()) ": ${item.episodeTitle}" else ""}",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append("${item.quality ?: "HD"} • $sizeStr")
+                        if (item.isPublicMobileStorage) {
+                            append(" • ${DownloadUiStatus.PUBLIC_MOVIES_SUCCESS_MESSAGE}")
+                        }
+                    },
+                    color = if (item.isPublicMobileStorage) com.example.ui.theme.LocalAppThemePalette.current.brandBright else TextMuted,
+                    fontSize = 10.sp
+                )
+            }
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                onClick = onPlay,
-                shape = RoundedCornerShape(6.dp),
-                color = com.example.ui.theme.LocalAppThemePalette.current.brand,
-                modifier = Modifier.height(30.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = onPlay,
+                    shape = RoundedCornerShape(6.dp),
+                    color = com.example.ui.theme.LocalAppThemePalette.current.brand,
+                    modifier = Modifier.height(30.dp)
                 ) {
-                    Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text("Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Text("Play", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = TextMuted, modifier = Modifier.size(16.dp))
                 }
             }
-            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete", tint = TextMuted, modifier = Modifier.size(16.dp))
+        }
+
+        if (canSaveToPhoneStorage && fileAccessible) {
+            if (isSaving) {
+                LinearProgressIndicator(
+                    progress = { savingProgress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                    trackColor = SurfaceHighlight
+                )
+            }
+            OutlinedButton(
+                onClick = onSaveToPhoneStorage,
+                enabled = !isAnySaving,
+                border = BorderStroke(1.dp, com.example.ui.theme.LocalAppThemePalette.current.brand.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(6.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp)
+            ) {
+                Icon(
+                    Icons.Default.SaveAlt,
+                    contentDescription = null,
+                    tint = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isSaving) "Saving ${(savingProgress * 100).toInt()}%..." else "Save in Phone Storage",
+                    color = com.example.ui.theme.LocalAppThemePalette.current.brandBright,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
+    }
+}
+
+private fun canAccessDownloadedVideo(context: Context, entry: DownloadEntry): Boolean {
+    if (!entry.isCompleted) return false
+    val path = entry.localFilePath?.trim().orEmpty()
+    if (path.isNotBlank()) {
+        val f = File(path)
+        if (f.exists() && f.isFile && f.canRead() && f.length() > 0L) return true
+    }
+    val uriStr = entry.publicMediaUri?.trim().orEmpty()
+    if (uriStr.isNotBlank()) {
+        val ok = runCatching {
+            context.contentResolver.openAssetFileDescriptor(Uri.parse(uriStr), "r")?.use { afd ->
+                afd.length != 0L
+            } ?: false
+        }.getOrDefault(false)
+        if (ok) return true
+    }
+    return false
+}
+
+private fun suggestedExportFileName(entry: DownloadEntry): String {
+    val safeTitle = entry.animeTitle.replace(Regex("[^A-Za-z0-9._-]+"), "_").trim('_').ifBlank { "ProphecyVerse" }
+    val rawPath = entry.localFilePath.orEmpty()
+    val ext = when {
+        rawPath.endsWith(".mkv", ignoreCase = true) -> "mkv"
+        rawPath.endsWith(".webm", ignoreCase = true) -> "webm"
+        else -> "mp4"
+    }
+    return if (entry.seasonNumber > 0) {
+        "${safeTitle}_S${entry.seasonNumber}E${entry.episodeNumber}.$ext"
+    } else {
+        "${safeTitle}_E${entry.episodeNumber}.$ext"
+    }
+}
+
+private suspend fun copyDownloadedVideoToSafUri(
+    context: Context,
+    entry: DownloadEntry,
+    destUri: Uri,
+    onProgress: (Float) -> Unit
+): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+        val path = entry.localFilePath?.trim().orEmpty()
+        val localFile = path.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.canRead() && it.length() > 0L }
+        val totalBytes = localFile?.length() ?: entry.totalBytes.coerceAtLeast(entry.downloadedBytes).coerceAtLeast(1L)
+
+        val inputStream = when {
+            localFile != null -> FileInputStream(localFile)
+            !entry.publicMediaUri.isNullOrBlank() -> context.contentResolver.openInputStream(Uri.parse(entry.publicMediaUri))
+            else -> null
+        } ?: throw IOException("Downloaded video file is missing or cannot be read.")
+
+        inputStream.use { input ->
+            val out = context.contentResolver.openOutputStream(destUri, "w")
+                ?: throw IOException("Unable to open destination file in Phone Storage.")
+            out.use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var copied = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    output.write(buffer, 0, read)
+                    copied += read
+                    onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                }
+                output.flush()
+            }
+        }
+    }.recoverCatching { err ->
+        val msg = err.message.orEmpty()
+        if (msg.contains("ENOSPC", ignoreCase = true) || msg.contains("No space", ignoreCase = true)) {
+            throw IOException("Insufficient storage space on device.")
+        }
+        throw err
     }
 }
 

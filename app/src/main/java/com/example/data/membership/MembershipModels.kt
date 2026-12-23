@@ -522,6 +522,21 @@ data class MembershipFeatureSpec(
     val enabled: Boolean = true
 )
 
+data class SaveInPhoneStorageConfig(
+    val globalEnabled: Boolean = true,
+    val premiumEnabled: Boolean = true,
+    val npVipEnabled: Boolean = true
+) {
+    fun isTierEligible(tier: MembershipTier): Boolean {
+        if (!globalEnabled) return false
+        return when (tier) {
+            MembershipTier.PREMIUM -> premiumEnabled
+            MembershipTier.NP_VIP -> npVipEnabled
+            MembershipTier.NORMAL -> false
+        }
+    }
+}
+
 data class DynamicMembershipConfig(
     val configVersion: Long = 0L,
     val updatedAtMs: Long = 0L,
@@ -536,6 +551,7 @@ data class DynamicMembershipConfig(
     val watchEarnConfig: WatchEarnConfig = WatchEarnConfig(),
     val adRewardConfig: AdRewardConfig = AdRewardConfig(),
     val deviceLimitPolicy: DeviceLimitPolicy = DeviceLimitPolicy(),
+    val saveInPhoneStorageConfig: SaveInPhoneStorageConfig = SaveInPhoneStorageConfig(),
     val npVipInfoSummary: String = ""
 )
 

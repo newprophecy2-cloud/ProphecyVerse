@@ -22,6 +22,8 @@ data class PartnerProfile(
     val id: String,
     val name: String,
     val slug: String,
+    val category: String = "PARTNERSHIP", // "PARTNERSHIP" | "SPONSORSHIP"
+    val title: String = "",
     val shortDescription: String,
     val aboutText: String,
     val communityInfo: String,
@@ -334,12 +336,22 @@ object PartnersCollabRepository {
                 url = u
             )
         }
-        val redeemUrl = o.optString("redeemCodeUrl").trim()
+        val rawCategory = o.optString("category")
+            .ifBlank { o.optString("section") }
+            .ifBlank { o.optString("type") }
+            .trim()
+            .uppercase()
+        val category = if (rawCategory.contains("SPONSOR")) "SPONSORSHIP" else "PARTNERSHIP"
+        val redeemUrl = o.optString("redeemCodeUrl")
+            .ifBlank { o.optString("externalUrl") }
+            .trim()
         val redeemEnabled = o.optBoolean("redeemButtonEnabled", redeemUrl.isNotBlank()) && isValidExternalUrl(redeemUrl)
         return PartnerProfile(
             id = id,
             name = name,
             slug = o.optString("slug", id),
+            category = category,
+            title = o.optString("title").trim(),
             shortDescription = o.optString("shortDescription"),
             aboutText = o.optString("aboutText"),
             communityInfo = o.optString("communityInfo"),
@@ -352,7 +364,9 @@ object PartnersCollabRepository {
             socialLinks = socials,
             exploreUrl = o.optString("exploreUrl").trim(),
             joinCommunityUrl = o.optString("joinCommunityUrl").trim(),
-            redeemButtonText = o.optString("redeemButtonText", "Get Redeem Code").ifBlank { "Get Redeem Code" },
+            redeemButtonText = o.optString("buttonText")
+                .ifBlank { o.optString("redeemButtonText", "Get Redeem Code") }
+                .ifBlank { "Get Redeem Code" },
             redeemCodeUrl = redeemUrl,
             redeemButtonIcon = o.optString("redeemButtonIcon", "redeem"),
             redeemButtonColor = o.optString("redeemButtonColor", "#F59E0B").ifBlank { "#F59E0B" },

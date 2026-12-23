@@ -183,9 +183,18 @@ fun PartnersScreen(
     val scope = rememberCoroutineScope()
 
     var query by remember { mutableStateOf("") }
+    var selectedSection by remember { mutableStateOf(0) } // 0 = Partnership, 1 = Sponsorship
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var partners by remember { mutableStateOf<List<PartnerProfile>>(emptyList()) }
+
+    val partnershipList = remember(partners) {
+        partners.filter { !it.category.equals("SPONSORSHIP", ignoreCase = true) }
+    }
+    val sponsorshipList = remember(partners) {
+        partners.filter { it.category.equals("SPONSORSHIP", ignoreCase = true) }
+    }
+    val activeList = if (selectedSection == 0) partnershipList else sponsorshipList
 
     fun load(q: String) {
         scope.launch {
@@ -221,7 +230,7 @@ fun PartnersScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Handshake, contentDescription = null, tint = palette.brandBright, modifier = Modifier.size(22.dp))
-                Text("Partners & Collaborations", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Partnership & Sponsorship", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
             IconButton(onClick = { load(query) }) {
                 Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextSecondary)
@@ -251,11 +260,50 @@ fun PartnersScreen(
                     modifier = Modifier.weight(1f),
                     decorationBox = { inner ->
                         if (query.isEmpty()) {
-                            Text("Search partners & communities...", color = TextMuted, fontSize = 13.sp)
+                            Text(
+                                if (selectedSection == 0) "Search partners & communities..." else "Search sponsors & promotions...",
+                                color = TextMuted,
+                                fontSize = 13.sp
+                            )
                         }
                         inner()
                     }
                 )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "Partnership (${partnershipList.size})",
+                "Sponsorship (${sponsorshipList.size})"
+            ).forEachIndexed { idx, label ->
+                val isSelected = selectedSection == idx
+                Surface(
+                    onClick = { selectedSection = idx },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) palette.brand else SurfaceVariantDark,
+                    border = BorderStroke(1.dp, if (isSelected) palette.brand else palette.border),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (isSelected) Color.Black else TextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 
@@ -270,7 +318,7 @@ fun PartnersScreen(
             errorMessage != null && partners.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(errorMessage ?: "Failed to load partners", color = TextSecondary, fontSize = 13.sp)
+                        Text(errorMessage ?: "Failed to load", color = TextSecondary, fontSize = 13.sp)
                         Button(
                             onClick = { load(query) },
                             colors = ButtonDefaults.buttonColors(containerColor = palette.brand)
@@ -280,13 +328,22 @@ fun PartnersScreen(
                     }
                 }
             }
-            partners.isEmpty() -> {
+            activeList.isEmpty() -> {
                 Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Handshake, contentDescription = null, tint = TextMuted, modifier = Modifier.size(44.dp))
-                        Text("No Partners Configured Yet", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            "Official ProphecyVerse partners and community collaborations will appear here dynamically.",
+                            if (selectedSection == 0) "No Partners Configured Yet" else "No Sponsorships Configured Yet",
+                            color = TextPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            if (selectedSection == 0) {
+                                "Official ProphecyVerse partners and community collaborations will appear here dynamically."
+                            } else {
+                                "Official ProphecyVerse sponsors and sponsored campaigns will appear here dynamically."
+                            },
                             color = TextMuted,
                             fontSize = 12.sp
                         )
@@ -298,7 +355,7 @@ fun PartnersScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(partners, key = { it.id }) { partner ->
+                    items(activeList, key = { it.id }) { partner ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = SurfaceDark,
@@ -334,6 +391,16 @@ fun PartnersScreen(
                                                     Icon(Icons.Default.Star, contentDescription = "Featured", tint = palette.brandBright, modifier = Modifier.size(16.dp))
                                                 }
                                             }
+                                            if (partner.title.isNotBlank()) {
+                                                Text(
+                                                    text = partner.title,
+                                                    color = palette.brandBright,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                             if (partner.shortDescription.isNotBlank()) {
                                                 Text(
                                                     text = partner.shortDescription,
@@ -354,7 +421,12 @@ fun PartnersScreen(
                                                 shape = RoundedCornerShape(8.dp),
                                                 modifier = Modifier.weight(1f)
                                             ) {
-                                                Text("Explore Partner", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    if (partner.category.equals("SPONSORSHIP", ignoreCase = true)) "Explore Sponsor" else "Explore Partner",
+                                                    color = Color.Black,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
                                         }
                                         if (PartnersCollabRepository.isValidExternalUrl(partner.joinCommunityUrl)) {

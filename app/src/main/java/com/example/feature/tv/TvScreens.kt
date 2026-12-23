@@ -2,11 +2,15 @@ package com.example.feature.tv
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.view.KeyEvent
 import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -17,6 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.LiveTv
@@ -32,8 +38,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowInsetsCompat
@@ -50,6 +58,7 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
@@ -444,6 +453,25 @@ fun TvPlayerScreen(
     var activeSourceIndex by remember { mutableIntStateOf(0) }
     var isFullscreen by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(true) }
+    var resizeModeIndex by remember { mutableIntStateOf(0) }
+    var showChannelSwitcher by remember { mutableStateOf(false) }
+
+    val resizeModes = remember {
+        listOf(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
+            AspectRatioFrameLayout.RESIZE_MODE_FILL
+        )
+    }
+    val currentResizeMode = resizeModes[resizeModeIndex % resizeModes.size]
+
+    BackHandler(enabled = showChannelSwitcher || isFullscreen) {
+        if (showChannelSwitcher) {
+            showChannelSwitcher = false
+        } else if (isFullscreen) {
+            isFullscreen = false
+        }
+    }
 
     // Brightness & Volume Gesture HUD (matching normal PlayerScreen)
     val audioManager = remember { context.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager }
@@ -619,6 +647,9 @@ fun TvPlayerScreen(
         onDispose { exoPlayer.removeListener(listener) }
     }
 
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -634,11 +665,46 @@ fun TvPlayerScreen(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isFullscreen || isInPipMode) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f))
+                .then(
+                    when {
+                        isFullscreen || isInPipMode -> Modifier.fillMaxSize()
+                        isLandscape -> Modifier.heightIn(max = (configuration.screenHeightDp * 0.52f).dp).fillMaxWidth()
+                        else -> Modifier.aspectRatio(16f / 9f)
+                    }
+                )
                 .background(Color.Black)
+                .focusable()
+                .onKeyEvent { keyEvent ->
+                    if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
+                    when (keyEvent.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (!isInPipMode && !controlsVisible) {
+                                controlsVisible = true
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            exoPlayer.playWhenReady = !exoPlayer.playWhenReady
+                            controlsVisible = true
+                            true
+                        }
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_GUIDE -> {
+                            showChannelSwitcher = !showChannelSwitcher
+                            true
+                        }
+                        else -> false
+                    }
+                }
                 .pointerInput(Unit) {
                     detectTapGestures(
-                        onTap = { if (!isInPipMode) controlsVisible = !controlsVisible }
+                        onTap = {
+                            if (!isInPipMode) {
+                                if (showChannelSwitcher) showChannelSwitcher = false
+                                else controlsVisible = !controlsVisible
+                            }
+                        }
                     )
                 }
                 .pointerInput(Unit) {
@@ -674,11 +740,15 @@ fun TvPlayerScreen(
                         PlayerView(ctx).apply {
                             player = exoPlayer
                             useController = false
+                            resizeMode = currentResizeMode
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
                         }
+                    },
+                    update = { view ->
+                        view.resizeMode = currentResizeMode
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -759,7 +829,7 @@ fun TvPlayerScreen(
                             )
                         )
                 ) {
-                    // Top Bar: Back + Channel Logo/Name + PiP + Fullscreen
+                    // Top Bar: Back + Channel Logo/Name + TV Channels + Aspect Ratio + PiP + Fullscreen
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -773,7 +843,11 @@ fun TvPlayerScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            IconButton(onClick = onBack) {
+                            IconButton(
+                                onClick = {
+                                    if (isFullscreen) isFullscreen = false else onBack()
+                                }
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                             }
                             if (!channel?.logoUrl.isNullOrBlank()) {
@@ -802,6 +876,22 @@ fun TvPlayerScreen(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (suggestedChannels.isNotEmpty() || (channel?.sources?.size ?: 0) > 1) {
+                                IconButton(onClick = { showChannelSwitcher = !showChannelSwitcher }) {
+                                    Icon(
+                                        Icons.Default.LiveTv,
+                                        contentDescription = "Channels & Sources",
+                                        tint = if (showChannelSwitcher) TvAccent else Color.White
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size }) {
+                                Icon(
+                                    Icons.Default.AspectRatio,
+                                    contentDescription = "Aspect Ratio",
+                                    tint = Color.White
+                                )
+                            }
                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                                 IconButton(onClick = onEnterPip) {
                                     Icon(
@@ -864,6 +954,77 @@ fun TvPlayerScreen(
                             color = Color(0xFFD1D5DB),
                             fontSize = 10.sp
                         )
+                    }
+                }
+            }
+
+            if (showChannelSwitcher && !isInPipMode) {
+                Surface(
+                    color = TvDarkBg.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp),
+                    border = BorderStroke(1.dp, Color(0xFF262638)),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .widthIn(min = 240.dp, max = 320.dp)
+                        .padding(vertical = 8.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("TV Channels", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            IconButton(onClick = { showChannelSwitcher = false }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                            }
+                        }
+                        val curSources = channel?.sources.orEmpty()
+                        if (curSources.size > 1) {
+                            Text("Sources", color = Color(0xFF9CA3AF), fontSize = 11.sp)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                                items(curSources.size) { idx ->
+                                    FilterChip(
+                                        selected = idx == activeSourceIndex,
+                                        onClick = { activeSourceIndex = idx },
+                                        label = { Text("Src ${idx + 1}") }
+                                    )
+                                }
+                            }
+                        }
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(suggestedChannels, key = { "ov_${it.id}" }) { sug ->
+                                Surface(
+                                    onClick = {
+                                        activeChannelId = sug.id
+                                        showChannelSwitcher = false
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = TvCardBg,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (sug.logoUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = sug.logoUrl,
+                                                contentDescription = sug.name,
+                                                modifier = Modifier.size(28.dp).clip(CircleShape),
+                                                contentScale = ContentScale.Crop
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(sug.name, color = Color.White, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(sug.category, color = Color(0xFF9CA3AF), fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

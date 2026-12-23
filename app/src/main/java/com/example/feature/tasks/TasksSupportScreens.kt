@@ -1,8 +1,14 @@
 package com.example.feature.tasks
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -11,7 +17,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SupportAgent
@@ -19,16 +28,22 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.cloudflare.CloudflareApiClient
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 
 private val BgDark = Color(0xFF0A0A0F)
 private val CardDark = Color(0xFF141420)
@@ -40,13 +55,50 @@ data class PvTaskItem(
     val title: String,
     val description: String,
     val instructions: String,
+    val imageUrl: String = "",
+    val destinationUrl: String = "",
     val category: String,
     val taskType: String,
     val rewardPoints: Int,
     val verificationMethod: String,
     val canClaim: Boolean,
-    val userStatus: String
+    val userStatus: String,
+    val rejectionReason: String = "",
+    val proofImageUrl: String = ""
 )
+
+private fun isSafeTaskHttpUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+    val scheme = uri.scheme?.lowercase() ?: return false
+    return (scheme == "https" || scheme == "http") && !uri.host.isNullOrBlank()
+}
+
+private suspend fun compressTaskProofImageDataUri(context: Context, imageUri: Uri): String? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            context.contentResolver.openInputStream(imageUri)?.use { input ->
+                val raw = BitmapFactory.decodeStream(input) ?: return@runCatching null
+                val maxSide = 720
+                val scale = minOf(
+                    maxSide.toFloat() / raw.width.coerceAtLeast(1),
+                    maxSide.toFloat() / raw.height.coerceAtLeast(1),
+                    1f
+                )
+                val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                val scaled = if (scale < 1f) Bitmap.createScaledBitmap(raw, w, h, true) else raw
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 75, out)
+                if (scaled !== raw) scaled.recycle()
+                raw.recycle()
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) return@runCatching null
+                "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
+        }.getOrNull()
+    }
 
 data class PvSupportConfig(
     val supportEnabled: Boolean,
@@ -105,12 +157,18 @@ fun TasksScreen(
                                 title = o.optString("title"),
                                 description = o.optString("description"),
                                 instructions = o.optString("instructions"),
+                                imageUrl = o.optString("imageUrl").ifBlank { o.optString("image_url") },
+                                destinationUrl = o.optString("destinationUrl")
+                                    .ifBlank { o.optString("destination_url") }
+                                    .ifBlank { o.optString("actionUrl") },
                                 category = o.optString("category", "Daily Tasks"),
                                 taskType = o.optString("taskType", "DAILY"),
                                 rewardPoints = o.optInt("rewardPoints", 0),
                                 verificationMethod = o.optString("verificationMethod", "AUTO"),
                                 canClaim = o.optBoolean("canClaim", false),
-                                userStatus = o.optString("userStatus", "AVAILABLE")
+                                userStatus = o.optString("userStatus", "AVAILABLE"),
+                                rejectionReason = o.optString("rejectionReason").ifBlank { o.optString("rejection_reason") },
+                                proofImageUrl = o.optString("proofImageUrl").ifBlank { o.optString("proof_image_url") }
                             )
                         )
                     }
@@ -251,6 +309,30 @@ fun TasksScreen(
                 else -> {
                     items(tasks, key = { it.id }) { task ->
                         var proofInput by remember(task.id) { mutableStateOf("") }
+                        var proofImageUri by remember(task.id) { mutableStateOf<Uri?>(null) }
+                        val imagePicker = rememberLauncherForActivityResult(
+                            contract = ActivityResultContracts.GetContent()
+                        ) { uri ->
+                            if (uri != null) proofImageUri = uri
+                        }
+                        val statusUpper = task.userStatus.trim().uppercase()
+                        val statusLabel = when (statusUpper) {
+                            "PENDING" -> "Pending"
+                            "APPROVED" -> "Approved"
+                            "REJECTED" -> "Rejected"
+                            "COMPLETED" -> "Completed"
+                            else -> "Available"
+                        }
+                        val statusColor = when (statusUpper) {
+                            "PENDING" -> Color(0xFFF59E0B)
+                            "APPROVED", "COMPLETED" -> AccentGreen
+                            "REJECTED" -> Color(0xFFEF4444)
+                            else -> AccentBlue
+                        }
+                        val hasDestination = isSafeTaskHttpUrl(task.destinationUrl)
+                        val requiresOrAllowsProof =
+                            task.verificationMethod.equals("MANUAL", ignoreCase = true) || hasDestination
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = CardDark,
@@ -258,6 +340,18 @@ fun TasksScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (isSafeTaskHttpUrl(task.imageUrl)) {
+                                    AsyncImage(
+                                        model = task.imageUrl,
+                                        contentDescription = task.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(140.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1E1E2C))
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -268,17 +362,31 @@ fun TasksScreen(
                                         color = Color(0xFF9CA3AF),
                                         fontSize = 11.sp
                                     )
-                                    Surface(
-                                        color = AccentGreen.copy(alpha = 0.2f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "+${task.rewardPoints} PV",
-                                            color = AccentGreen,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                        )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            color = statusColor.copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = statusLabel,
+                                                color = statusColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            color = AccentGreen.copy(alpha = 0.2f),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "+${task.rewardPoints} PV",
+                                                color = AccentGreen,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Text(task.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
@@ -288,43 +396,147 @@ fun TasksScreen(
                                 if (task.instructions.isNotBlank()) {
                                     Text(task.instructions, color = Color(0xFF9CA3AF), fontSize = 11.sp)
                                 }
-                                if (task.verificationMethod.equals("MANUAL", ignoreCase = true) && task.canClaim && !isGuest) {
+                                if (statusUpper == "REJECTED" && task.rejectionReason.isNotBlank()) {
+                                    Surface(
+                                        color = Color(0xFFEF4444).copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Rejection reason: ${task.rejectionReason}",
+                                            color = Color(0xFFFCA5A5),
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
+                                    }
+                                }
+
+                                if (hasDestination) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, Uri.parse(task.destinationUrl.trim()))
+                                                )
+                                            }.onFailure {
+                                                feedbackMsg = "Unable to open task destination."
+                                            }
+                                        },
+                                        border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.6f)),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            tint = AccentBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Go", color = AccentBlue, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                if (requiresOrAllowsProof && task.canClaim && !isGuest) {
                                     OutlinedTextField(
                                         value = proofInput,
                                         onValueChange = { proofInput = it },
-                                        label = { Text("Proof / Note for Admin") },
+                                        label = { Text("Proof Note (optional)") },
                                         singleLine = true,
                                         modifier = Modifier.fillMaxWidth()
                                     )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { imagePicker.launch("image/*") },
+                                            border = BorderStroke(1.dp, AccentGreen.copy(alpha = 0.55f)),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Image,
+                                                contentDescription = null,
+                                                tint = AccentGreen,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                if (proofImageUri == null) "Attach Screenshot / Photo" else "Change Proof Photo",
+                                                color = AccentGreen,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        if (proofImageUri != null) {
+                                            IconButton(onClick = { proofImageUri = null }) {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = "Remove proof image",
+                                                    tint = Color(0xFF9CA3AF)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (proofImageUri != null) {
+                                        AsyncImage(
+                                            model = proofImageUri,
+                                            contentDescription = "Selected proof screenshot",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(120.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0xFF1E1E2C))
+                                        )
+                                    }
                                 }
+
                                 Button(
                                     onClick = {
                                         if (isGuest) {
                                             onNavigateToLogin()
                                             return@Button
                                         }
+                                        if (task.verificationMethod.equals("MANUAL", ignoreCase = true) &&
+                                            proofInput.isBlank() &&
+                                            proofImageUri == null
+                                        ) {
+                                            feedbackMsg = "Please attach a proof screenshot/photo or enter a note before submitting."
+                                            return@Button
+                                        }
                                         scope.launch {
                                             claimingId = task.id
                                             runCatching {
+                                                val proofDataUri = proofImageUri?.let {
+                                                    compressTaskProofImageDataUri(context, it)
+                                                }
                                                 CloudflareApiClient.post(
                                                     context,
                                                     "/v1/tasks/${Uri.encode(task.id)}/complete",
                                                     JSONObject().apply {
                                                         if (proofInput.isNotBlank()) put("proofText", proofInput.trim())
+                                                        if (!proofDataUri.isNullOrBlank()) put("proofImageData", proofDataUri)
                                                     },
                                                     authenticated = true
                                                 )
                                             }.onSuccess { res ->
                                                 claimingId = null
                                                 feedbackMsg = if (res.optBoolean("ok", false)) {
-                                                    res.optString("message", "Completed!")
+                                                    proofImageUri = null
+                                                    proofInput = ""
+                                                    res.optString("message", "Submitted!")
                                                 } else {
-                                                    res.optString("error", "Unable to claim task.")
+                                                    res.optString("error", "Unable to submit task.")
                                                 }
                                                 loadTasks()
                                             }.onFailure { err ->
                                                 claimingId = null
-                                                feedbackMsg = err.message ?: "Unable to claim task."
+                                                feedbackMsg = err.message ?: "Unable to submit task."
                                             }
                                         }
                                     },
@@ -334,11 +546,11 @@ fun TasksScreen(
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    if (task.userStatus == "COMPLETED") {
+                                    if (statusUpper == "COMPLETED" || statusUpper == "APPROVED") {
                                         Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text("Completed")
-                                    } else if (task.userStatus == "PENDING") {
+                                        Text(statusLabel)
+                                    } else if (statusUpper == "PENDING") {
                                         Text("Pending Admin Review")
                                     } else if (claimingId == task.id) {
                                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -346,7 +558,8 @@ fun TasksScreen(
                                         Text(
                                             when {
                                                 isGuest -> "Login to Claim"
-                                                task.verificationMethod.equals("MANUAL", ignoreCase = true) -> "Submit for Review (+${task.rewardPoints} PV)"
+                                                task.verificationMethod.equals("MANUAL", ignoreCase = true) || proofImageUri != null ->
+                                                    "Submit Proof for Review (+${task.rewardPoints} PV)"
                                                 else -> "Claim +${task.rewardPoints} PV"
                                             },
                                             color = if (task.canClaim) Color.Black else Color.White,
