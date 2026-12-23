@@ -281,7 +281,23 @@ class MusicDownloadManager private constructor(
                             val buffer = ByteArray(256 * 1024)
                             while (true) {
                                 if (activeJobs[track.id]?.isActive != true) {
+                                    // Never exit silently (job replaced/cancelled without
+                                    // pauseDownload): persist PAUSED with bytes on disk so
+                                    // the UI shows a resumable state, not a frozen percent.
                                     output.flush()
+                                    val onDisk = if (partFile.exists()) partFile.length() else downloaded
+                                    val pctPaused = if (totalBytes > 0L) {
+                                        ((onDisk * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                                    } else 0
+                                    updateState(
+                                        MusicDownloadState(
+                                            trackId = track.id,
+                                            status = MusicDownloadStatus.PAUSED,
+                                            downloadedBytes = onDisk,
+                                            totalBytes = totalBytes.coerceAtLeast(0L),
+                                            progressPercent = pctPaused
+                                        )
+                                    )
                                     return@launch
                                 }
                                 val read = input.read(buffer)

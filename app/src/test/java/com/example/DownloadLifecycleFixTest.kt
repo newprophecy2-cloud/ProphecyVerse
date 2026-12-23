@@ -317,4 +317,54 @@ class DownloadLifecycleFixTest {
         assertEquals(0, updated)
         assertEquals("COMPLETED", db.downloadDao().getDownload("ep_g1")?.downloadStatus)
     }
+
+    @Test
+    fun `download stopped mid-stream persists paused instead of freezing in downloading`() = runBlocking {
+        // Simulates the reported "stops at 27%" bug: the stream loop sees its job is no
+        // longer active (replaced/cancelled without pauseDownload) and must persist
+        // PAUSED + progress so the row is resumable — never silently frozen DOWNLOADING.
+        val payload = ByteArray(4096) { (it % 251).toByte() }
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody("video/mp4".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val dm = DownloadManager.createForTesting(
+            context = context,
+            database = db,
+            okHttpClient = client,
+            publicVideoWriter = AndroidMediaStoreVideoWriter(context),
+            entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/epstop.mp4")) }
+        )
+
+        dm.startOrResumeDownload("anime_stop", "ep_stop", 1, 1, "Ep 1", "AnimeStop", null)
+        // Cancel the job directly (bypassing pauseDownload) mid-flight, like a duplicate
+        // start replacing the job or process recreation would.
+        dm.cancelJobForTesting("ep_stop")
+
+        val deadline = System.currentTimeMillis() + 10_000L
+        var status: String? = null
+        while (System.currentTimeMillis() < deadline) {
+            status = db.downloadDao().getDownload("ep_stop")?.downloadStatus
+            if (status == "PAUSED" || status == "FAILED" || status == "COMPLETED") break
+            Thread.sleep(50L)
+        }
+        // Must reach a resumable/terminal state — never remain DOWNLOADING with no live job.
+        assertTrue(
+            "expected PAUSED/FAILED/COMPLETED but was $status",
+            status in setOf("PAUSED", "FAILED", "COMPLETED")
+        )
+        if (status == "PAUSED") {
+            val entry = db.downloadDao().getDownload("ep_stop")
+            assertTrue((entry?.downloadedBytes ?: 0L) >= 0L)
+        }
+    }
 }

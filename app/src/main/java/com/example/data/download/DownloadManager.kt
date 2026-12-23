@@ -607,7 +607,16 @@ class DownloadManager private constructor(
             }
         )
         val job = activeJobs[episodeId]
-        if (job == null || !job.isActive) return
+        if (job == null || !job.isActive) {
+            // Segment download stopped early (job replaced/cancelled without pauseDownload).
+            // Persist PAUSED with the bytes actually on disk so it resumes instead of
+            // freezing forever at a partial percentage in DOWNLOADING.
+            val onDisk = listOf(tempFile, File("${tempFile.absolutePath}.vid"), File("${tempFile.absolutePath}.aud"))
+                .sumOf { if (it.exists()) it.length() else 0L }
+            downloadDao.updateProgress(episodeId, "PAUSED", onDisk, entry.totalBytes)
+            removeLiveProgress(episodeId)
+            return
+        }
         if (finalFile.exists() && finalFile.canRead() && finalFile.length() > 0L) {
             downloadDao.updateProgress(episodeId, "VERIFYING", finalFile.length(), finalFile.length())
             markCompletedIdempotent(episodeId, finalFile, entry)
@@ -841,6 +850,13 @@ class DownloadManager private constructor(
             while (true) {
                 val currentJob = activeJobs[episodeId]
                 if (currentJob == null || !currentJob.isActive) {
+                    // NEVER exit silently: a job can become inactive without pauseDownload()
+                    // running (e.g. the lazy job was replaced/cancelled by a duplicate call,
+                    // or the process was recreated). Persist progress + PAUSED so the row is
+                    // resumable instead of frozen at e.g. 27% in DOWNLOADING forever.
+                    output.flush()
+                    downloadDao.updateProgress(episodeId, "PAUSED", currentDownloaded, totalBytes)
+                    removeLiveProgress(episodeId)
                     return@withContext
                 }
 
@@ -1171,6 +1187,11 @@ class DownloadManager private constructor(
 
     internal suspend fun awaitJobForTesting(episodeId: String) {
         activeJobs[episodeId]?.join()
+    }
+
+    /** Test-only: cancels the live job WITHOUT going through pauseDownload (no status write). */
+    internal fun cancelJobForTesting(episodeId: String) {
+        activeJobs[episodeId]?.cancel()
     }
 
     /**
