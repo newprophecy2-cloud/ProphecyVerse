@@ -1,3 +1,25 @@
+package com.example.feature.musicsports.data
+
+import android.os.Build
+import androidx.test.core.app.ApplicationProvider
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+class MusicDownloadManagerTest {
 
     @Test
     fun `validateDownloadableAudioUrl accepts direct https audio url`() {
@@ -51,7 +73,7 @@
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [android.os.Build.VERSION_CODES.TIRAMISU])
+@Config(sdk = [Build.VERSION_CODES.TIRAMISU])
 class MusicDownload416Test {
 
     private fun track(id: String) = MusicTrack(
