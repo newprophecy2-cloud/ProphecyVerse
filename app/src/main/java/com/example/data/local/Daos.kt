@@ -498,6 +498,12 @@ interface DownloadDao {
     @Query("UPDATE download_entries SET downloadStatus = :status, downloadedBytes = :downloaded, totalBytes = :total WHERE id = :id")
     suspend fun updateProgress(id: String, status: String, downloaded: Long, total: Long)
 
+    @Query("UPDATE download_entries SET downloadStatus = :status WHERE id = :id AND downloadStatus IN (:expectedStatuses)")
+    suspend fun updateStatusIfIn(id: String, status: String, expectedStatuses: List<String>): Int
+
+    @Query("SELECT * FROM download_entries WHERE downloadStatus IN (:statuses)")
+    suspend fun getDownloadsByStatus(statuses: List<String>): List<DownloadEntry>
+
     @Query("UPDATE download_entries SET animeId = :toAnimeId WHERE animeId = :fromAnimeId")
     suspend fun rekeyAnime(fromAnimeId: String, toAnimeId: String)
 

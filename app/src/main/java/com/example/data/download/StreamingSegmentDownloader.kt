@@ -5,10 +5,17 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.util.Log
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -26,6 +33,9 @@ import javax.crypto.spec.SecretKeySpec
 object StreamingSegmentDownloader {
 
     private const val TAG = "SegmentDownloader"
+    // Bounded parallel segment fetches (ordered writes). 4 keeps memory bounded
+    // (one segment buffer each) while overlapping per-segment RTT/connection setup.
+    private const val MAX_CONCURRENT_SEGMENT_FETCHES = 4
 
     class UnsupportedDrmException(message: String) : IOException(message)
     class NonRetryableStreamException(message: String) : IOException(message)
@@ -222,44 +232,67 @@ object StreamingSegmentDownloader {
         }
         outFile.parentFile?.mkdirs()
 
-        FileOutputStream(outFile, startIndex > 0).use { out ->
+        // Segments are fetched with bounded concurrency (4 in flight) but WRITTEN strictly
+        // in playlist order, so the output file is byte-identical to the old sequential
+        // implementation. Each in-flight segment is one small HLS/DASH chunk in memory
+        // (typically < 2 MiB); the whole video is never loaded into RAM. The semaphore
+        // bounds both concurrent HTTP requests and in-memory buffers.
+        val fetchSemaphore = Semaphore(MAX_CONCURRENT_SEGMENT_FETCHES)
+        BufferedOutputStream(FileOutputStream(outFile, startIndex > 0), 256 * 1024).use { out ->
             var lastSpeedAt = System.currentTimeMillis()
             var bytesSinceSpeed = 0L
             var currentSpeed = 0L
+            var idx = startIndex
 
-            for (idx in startIndex until totalSegments) {
+            while (idx < totalSegments) {
                 if (isCancelledOrPaused()) {
+                    out.flush()
                     metaFile.writeText("$idx:$streamBytes")
                     return baseBytesDone + streamBytes
                 }
 
-                val segUrl = stream.segments[idx]
-                val segBytes = fetchBytes(okHttpClient, segUrl, headers)
-                val finalBytes = if (stream.aesKey != null) {
-                    decryptAes128(segBytes, stream.aesKey, stream.aesIv ?: indexToIv(idx))
-                } else {
-                    segBytes
+                // Launch up to MAX_CONCURRENT_SEGMENT_FETCHES fetches for the next segments,
+                // then await/write them in order.
+                val windowEnd = minOf(idx + MAX_CONCURRENT_SEGMENT_FETCHES, totalSegments)
+                val fetched: List<ByteArray> = coroutineScope {
+                    (idx until windowEnd).map { segIdx ->
+                        async(Dispatchers.IO) {
+                            fetchSemaphore.withPermit {
+                                val segBytes = fetchBytes(okHttpClient, stream.segments[segIdx], headers)
+                                if (stream.aesKey != null) {
+                                    decryptAes128(segBytes, stream.aesKey, stream.aesIv ?: indexToIv(segIdx))
+                                } else {
+                                    segBytes
+                                }
+                            }
+                        }
+                    }.awaitAll()
                 }
-                out.write(finalBytes)
-                streamBytes += finalBytes.size
-                bytesSinceSpeed += finalBytes.size
+                for (offset in fetched.indices) {
+                    val finalBytes = fetched[offset]
+                    out.write(finalBytes)
+                    streamBytes += finalBytes.size
+                    bytesSinceSpeed += finalBytes.size
+                    val writtenIdx = idx + offset
 
-                val now = System.currentTimeMillis()
-                if (now - lastSpeedAt >= 1000L) {
-                    currentSpeed = (bytesSinceSpeed * 1000L) / (now - lastSpeedAt).coerceAtLeast(1L)
-                    bytesSinceSpeed = 0L
-                    lastSpeedAt = now
+                    val now = System.currentTimeMillis()
+                    if (now - lastSpeedAt >= 1000L) {
+                        currentSpeed = (bytesSinceSpeed * 1000L) / (now - lastSpeedAt).coerceAtLeast(1L)
+                        bytesSinceSpeed = 0L
+                        lastSpeedAt = now
+                    }
+                    val doneSegs = (baseSegmentsDone + writtenIdx + 1).coerceAtLeast(1)
+                    val remainingSegs = (totalSegmentsOverall - doneSegs).coerceAtLeast(0)
+                    val totalBytesSoFar = baseBytesDone + streamBytes
+                    val avgSegSize = (totalBytesSoFar / doneSegs).coerceAtLeast(64L * 1024L)
+                    // Keep estimatedTotal strictly > totalBytesSoFar while segments remain so progress never hits 100% early
+                    val estimatedTotal = maxOf(
+                        avgSegSize * totalSegmentsOverall,
+                        totalBytesSoFar + remainingSegs.toLong() * 16_384L
+                    )
+                    onProgress(totalBytesSoFar, estimatedTotal, currentSpeed)
                 }
-                val doneSegs = (baseSegmentsDone + idx + 1).coerceAtLeast(1)
-                val remainingSegs = (totalSegmentsOverall - doneSegs).coerceAtLeast(0)
-                val totalBytesSoFar = baseBytesDone + streamBytes
-                val avgSegSize = (totalBytesSoFar / doneSegs).coerceAtLeast(64L * 1024L)
-                // Keep estimatedTotal strictly > totalBytesSoFar while segments remain so progress never hits 100% early
-                val estimatedTotal = maxOf(
-                    avgSegSize * totalSegmentsOverall,
-                    totalBytesSoFar + remainingSegs.toLong() * 16_384L
-                )
-                onProgress(totalBytesSoFar, estimatedTotal, currentSpeed)
+                idx = windowEnd
             }
             out.flush()
         }

@@ -26,9 +26,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -60,6 +64,12 @@ class DownloadManager private constructor(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadDao: DownloadDao = database.downloadDao()
+
+    // Bound simultaneous video downloads so many parallel streams cannot saturate the
+    // shared 8-connection pool (head-of-line stalls + repeated connection setup).
+    // Different episodes still download concurrently; the same episode never runs twice
+    // (guarded by activeDownloadIds above this semaphore).
+    private val downloadSemaphore = Semaphore(MAX_CONCURRENT_VIDEO_DOWNLOADS)
 
     // Track active jobs in memory
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -93,6 +103,9 @@ class DownloadManager private constructor(
 
     private val pendingEpisodeSubtitles = java.util.concurrent.ConcurrentHashMap<String, List<Pair<String, String>>>()
 
+    @Volatile
+    private var lastManifestDbUpdateMs: Long = 0L
+
     fun registerEpisodeSubtitles(episodeId: String, subtitles: List<Pair<String, String>>) {
         if (subtitles.isNotEmpty()) {
             pendingEpisodeSubtitles[episodeId] = subtitles
@@ -111,6 +124,7 @@ class DownloadManager private constructor(
 
     init {
         refreshStorageStats()
+        reconcileInterruptedDownloads()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -156,6 +170,8 @@ class DownloadManager private constructor(
         }
 
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+          try {
+            downloadSemaphore.withPermit {
             try {
                 val eligibility = eligibilityChecker()
                 if (eligibility is com.example.data.firebase.DownloadEligibility.RequiresLogin) {
@@ -382,7 +398,7 @@ class DownloadManager private constructor(
                 pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
                 val current = downloadDao.getDownload(episodeId)
                 if (current != null &&
-                    current.downloadStatus !in setOf("PAUSED", "COMPLETED", "CANCELLED") &&
+                    current.downloadStatus !in setOf("PAUSED", "COMPLETED", "CANCELLED", "VERIFYING") &&
                     !completedDownloadIds.contains(episodeId)
                 ) {
                     downloadDao.upsertDownload(
@@ -398,6 +414,14 @@ class DownloadManager private constructor(
                 removeLiveProgress(episodeId)
                 refreshStorageStats()
             }
+            }
+          } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+          } finally {
+            activeJobs.remove(episodeId)
+            activeDownloadIds.remove(episodeId)
+            removeLiveProgress(episodeId)
+          }
         }
 
         activeJobs[episodeId] = job
@@ -572,13 +596,20 @@ class DownloadManager private constructor(
                 job == null || !job.isActive
             },
             onProgress = { dl, total, speed ->
+                // Throttle DB writes the same way as the direct path (was: one Room write
+                // per segment). Live in-memory progress still updates on every callback.
+                val now = System.currentTimeMillis()
+                if (now - lastManifestDbUpdateMs >= 3000L || dl >= total) {
+                    lastManifestDbUpdateMs = now
+                    downloadDao.updateProgress(episodeId, "DOWNLOADING", dl, total)
+                }
                 updateLiveProgress(episodeId, dl, total, speed)
-                downloadDao.updateProgress(episodeId, "DOWNLOADING", dl, total)
             }
         )
         val job = activeJobs[episodeId]
         if (job == null || !job.isActive) return
         if (finalFile.exists() && finalFile.canRead() && finalFile.length() > 0L) {
+            downloadDao.updateProgress(episodeId, "VERIFYING", finalFile.length(), finalFile.length())
             markCompletedIdempotent(episodeId, finalFile, entry)
         } else {
             throw IOException("Downloaded stream file is empty or unavailable")
@@ -777,15 +808,19 @@ class DownloadManager private constructor(
         // Never treat unknown contentLength (-1L) as alreadyDownloaded (which causes fake 100% progress!)
         val totalBytes = if (contentLength > 0L) alreadyDownloaded + contentLength else 0L
 
-        val output = if (alreadyDownloaded > 0L) {
+        // Buffered I/O: the raw FileOutputStream/RandomAccessFile issued one syscall per
+        // 64 KiB chunk straight from the network loop. Buffering both sides (256 KiB out,
+        // 64 KiB in) coalesces writes without loading the video into RAM.
+        val rawOutput = if (alreadyDownloaded > 0L) {
             RandomAccessFile(tempFile, "rw").apply { seek(alreadyDownloaded) }
         } else {
             FileOutputStream(tempFile)
         }
+        val output: java.io.OutputStream = BufferedOutputStream(rawOutput, BUFFER_SIZE_BYTES)
 
         var currentDownloaded = alreadyDownloaded
-        val buffer = ByteArray(64 * 1024)
-        val inputStream = body.byteStream()
+        val buffer = ByteArray(BUFFER_SIZE_BYTES)
+        val inputStream = BufferedInputStream(body.byteStream(), BUFFER_SIZE_BYTES)
 
         var lastDbUpdateTime = System.currentTimeMillis()
         var lastUiUpdateTime = 0L
@@ -803,11 +838,7 @@ class DownloadManager private constructor(
                 val read = inputStream.read(buffer)
                 if (read == -1) break
 
-                if (output is RandomAccessFile) {
-                    output.write(buffer, 0, read)
-                } else if (output is FileOutputStream) {
-                    output.write(buffer, 0, read)
-                }
+                output.write(buffer, 0, read)
 
                 currentDownloaded += read
                 bytesSinceLastSpeed += read
@@ -832,11 +863,10 @@ class DownloadManager private constructor(
                 }
             }
 
-            if (output is RandomAccessFile) {
-                output.fd.sync()
-            } else if (output is FileOutputStream) {
-                output.flush()
-                output.fd.sync()
+            output.flush()
+            when (rawOutput) {
+                is RandomAccessFile -> rawOutput.fd.sync()
+                is FileOutputStream -> rawOutput.fd.sync()
             }
             output.close()
             inputStream.close()
@@ -845,6 +875,7 @@ class DownloadManager private constructor(
             verifyAndFinalizeFile(episodeId, tempFile, finalFile, totalBytes, entry)
         } finally {
             try { output.close() } catch (_: Exception) {}
+            try { rawOutput.close() } catch (_: Exception) {}
             try { inputStream.close() } catch (_: Exception) {}
             try { response.close() } catch (_: Exception) {}
         }
@@ -855,10 +886,15 @@ class DownloadManager private constructor(
         job?.cancel()
         pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
         scope.launch {
-            val current = downloadDao.getDownload(episodeId)
-            if (current != null && current.downloadStatus in setOf("QUEUED", "PENDING_RESOLUTION", "DOWNLOADING", "RESUMING", "SAVING_TO_STORAGE")) {
-                downloadDao.upsertDownload(current.copy(downloadStatus = "PAUSED"))
-            }
+            // Atomic guarded transition: never overwrite a row that concurrently reached
+            // VERIFYING/COMPLETED (finalize in flight) or was cancelled/deleted. VERIFYING
+            // is pausable here only if finalize has not committed — the guarded update
+            // makes that check-and-set a single SQL statement instead of a racy read-then-write.
+            downloadDao.updateStatusIfIn(
+                episodeId,
+                "PAUSED",
+                listOf("QUEUED", "PENDING_RESOLUTION", "DOWNLOADING", "RESUMING", "SAVING_TO_STORAGE", "VERIFYING")
+            )
             removeLiveProgress(episodeId)
         }
     }
@@ -1128,6 +1164,46 @@ class DownloadManager private constructor(
         activeJobs[episodeId]?.join()
     }
 
+    /**
+     * Reconciles rows left in in-flight states by process death (app kill/restart).
+     * - VERIFYING + valid final file  -> COMPLETED (crash happened after finalize, before UI saw it)
+     * - VERIFYING without a valid final file -> PAUSED (resumable; the .tmp is re-verified
+     *   against the server total via the HTTP 416 path on resume — never auto-restarted here)
+     * - DOWNLOADING/QUEUED/RESUMING with no live job -> PAUSED (resumable, .tmp preserved)
+     * Completed rows and their files are never touched.
+     */
+    private fun reconcileInterruptedDownloads() {
+        scope.launch {
+            runCatching {
+                val stuck = downloadDao.getDownloadsByStatus(
+                    listOf("VERIFYING", "DOWNLOADING", "QUEUED", "RESUMING", "PENDING_RESOLUTION", "SAVING_TO_STORAGE")
+                )
+                for (entry in stuck) {
+                    if (activeDownloadIds.contains(entry.id)) continue
+                    if (entry.downloadStatus == "VERIFYING" && isCompletedDownloadValid(entry)) {
+                        completedDownloadIds.add(entry.id)
+                        downloadDao.upsertDownload(
+                            entry.copy(
+                                downloadStatus = "COMPLETED",
+                                downloadedBytes = entry.totalBytes.coerceAtLeast(entry.downloadedBytes),
+                                errorMessage = null
+                            )
+                        )
+                        Log.i(TAG, "Reconciled VERIFYING download to COMPLETED after restart: ${entry.id}")
+                    } else {
+                        downloadDao.updateStatusIfIn(
+                            entry.id,
+                            "PAUSED",
+                            listOf("VERIFYING", "DOWNLOADING", "QUEUED", "RESUMING", "PENDING_RESOLUTION", "SAVING_TO_STORAGE")
+                        )
+                    }
+                }
+            }.onFailure {
+                Log.w(TAG, "Download restart reconciliation failed: ${it.message}")
+            }
+        }
+    }
+
     fun getAppPrivateMediaDir(): File {
         val dir = context.getExternalFilesDir(null)?.resolve("app_downloads")
             ?: context.filesDir.resolve("app_downloads")
@@ -1182,6 +1258,11 @@ class DownloadManager private constructor(
         private const val TAG = "DownloadManager"
         private const val MAX_INTERRUPTED_RETRIES = 2
         private const val RETRY_DELAY_MS = 1_000L
+        // 256 KiB read/write buffer: large enough to coalesce syscalls on modern UFS/eMMC,
+        // small enough to stay cache-friendly. Video is streamed, never loaded into RAM.
+        private const val BUFFER_SIZE_BYTES = 256 * 1024
+        // Max simultaneous video downloads; the shared OkHttp pool holds 8 connections.
+        private const val MAX_CONCURRENT_VIDEO_DOWNLOADS = 3
 
         @Volatile
         private var INSTANCE: DownloadManager? = null

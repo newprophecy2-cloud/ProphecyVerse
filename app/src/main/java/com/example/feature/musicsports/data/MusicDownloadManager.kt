@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -71,6 +73,10 @@ class MusicDownloadManager private constructor(
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val indexLock = Any()
 
+    // Bound simultaneous music downloads (different tracks may run in parallel;
+    // the same track never runs twice — guarded by activeJobs/getDownloadedTrack).
+    private val downloadSemaphore = Semaphore(MAX_CONCURRENT_MUSIC_DOWNLOADS)
+
     private val _downloadedTracks = MutableStateFlow<List<DownloadedMusicEntry>>(emptyList())
     val downloadedTracks: StateFlow<List<DownloadedMusicEntry>> = _downloadedTracks.asStateFlow()
 
@@ -126,6 +132,8 @@ class MusicDownloadManager private constructor(
         if (activeJobs[track.id]?.isActive == true) return
 
         val job = scope.launch {
+          try {
+            downloadSemaphore.withPermit {
             try {
                 updateState(
                     MusicDownloadState(
@@ -162,9 +170,51 @@ class MusicDownloadManager private constructor(
                 }
 
                 okHttpClient.newCall(requestBuilder.build()).execute().use { initialResponse ->
-                    val response = if (initialResponse.code == 416 && existingBytes > 0L) {
+                    // HTTP 416 = Range Not Satisfiable: the .part file is already at (or past)
+                    // the server total. NEVER delete-and-restart (that was the 100% -> 1% bug):
+                    // if the part file matches the server total, finalize it directly.
+                    if (initialResponse.code == 416 && existingBytes > 0L) {
+                        val rangeTotal = parseContentRangeTotal(initialResponse.header("Content-Range"))
                         initialResponse.close()
+                        if (rangeTotal != null && partFile.length() == rangeTotal) {
+                            val ext416 = inferAudioExtension(resolvedUrl, "")
+                            val final416 = File(storageDir, "$safeKey.$ext416")
+                            if (final416.exists()) final416.delete()
+                            val moved416 = partFile.renameTo(final416) || run {
+                                partFile.copyTo(final416, overwrite = true)
+                                partFile.delete()
+                                final416.exists()
+                            }
+                            if (moved416 && final416.length() > 0L) {
+                                val entry416 = DownloadedMusicEntry(
+                                    track = track.copy(
+                                        playbackType = PlaybackCapabilityType.FULL_LOCAL,
+                                        isPreview = false,
+                                        streamUrl = Uri.fromFile(final416).toString()
+                                    ),
+                                    localFilePath = final416.absolutePath,
+                                    fileSizeBytes = final416.length(),
+                                    downloadedAtMs = System.currentTimeMillis()
+                                )
+                                addOrReplacePersistedEntry(entry416)
+                                updateState(
+                                    MusicDownloadState(
+                                        trackId = track.id,
+                                        status = MusicDownloadStatus.COMPLETED,
+                                        downloadedBytes = final416.length(),
+                                        totalBytes = final416.length(),
+                                        progressPercent = 100,
+                                        localFilePath = final416.absolutePath
+                                    )
+                                )
+                                return@launch
+                            }
+                        }
+                        // Size unknown/mismatched: fall through to a clean full re-download.
                         partFile.delete()
+                    }
+                    val response = if (initialResponse.code == 416 && existingBytes > 0L) {
+                        // already closed above; issue one clean full request
                         okHttpClient.newCall(
                             Request.Builder()
                                 .url(resolvedUrl)
@@ -199,7 +249,19 @@ class MusicDownloadManager private constructor(
                     }
 
                     val body = response.body ?: throw IllegalStateException("Empty audio response body.")
-                    val isPartial = response.code == 206 && existingBytes > 0L
+                    // Never append unless the server confirms the exact requested offset (206).
+                    // A 200 to a Range request means "full body" — restart from zero instead
+                    // of appending (appending a full body to a partial file corrupts it).
+                    var isPartial = response.code == 206 && existingBytes > 0L
+                    if (isPartial) {
+                        val returnedOffset = response.header("Content-Range")
+                            ?.substringAfter("bytes ", "")
+                            ?.substringBefore('-')
+                            ?.toLongOrNull()
+                        if (returnedOffset != existingBytes) {
+                            isPartial = false
+                        }
+                    }
                     if (!isPartial && partFile.exists()) {
                         partFile.delete()
                     }
@@ -215,8 +277,8 @@ class MusicDownloadManager private constructor(
                     var speedBps = 0L
 
                     body.byteStream().use { input ->
-                        BufferedOutputStream(FileOutputStream(partFile, isPartial), 64 * 1024).use { output ->
-                            val buffer = ByteArray(64 * 1024)
+                        BufferedOutputStream(FileOutputStream(partFile, isPartial), 256 * 1024).use { output ->
+                            val buffer = ByteArray(256 * 1024)
                             while (true) {
                                 if (activeJobs[track.id]?.isActive != true) {
                                     output.flush()
@@ -236,8 +298,10 @@ class MusicDownloadManager private constructor(
                                 }
                                 if (now - lastUiMs >= 250L) {
                                     lastUiMs = now
+                                    // Cap at 99% while streaming: 100% is shown only after the
+                                    // file is verified and finalized as COMPLETED below.
                                     val pct = if (totalBytes > 0L) {
-                                        ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                        ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 99)
                                     } else 0
                                     updateState(
                                         MusicDownloadState(
@@ -319,9 +383,13 @@ class MusicDownloadManager private constructor(
                         errorMessage = e.message ?: "Download failed."
                     )
                 )
-            } finally {
-                activeJobs.remove(track.id)
             }
+            }
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } finally {
+            activeJobs.remove(track.id)
+          }
         }
         activeJobs[track.id] = job
     }
@@ -512,6 +580,18 @@ class MusicDownloadManager private constructor(
             }
         }
 
+        private const val MAX_CONCURRENT_MUSIC_DOWNLOADS = 2
+
+        internal fun createForTesting(
+            context: Context,
+            okHttpClient: OkHttpClient,
+            urlResolver: suspend (MusicTrack) -> Result<String>
+        ): MusicDownloadManager = MusicDownloadManager(
+            context = context,
+            okHttpClient = okHttpClient,
+            urlResolver = urlResolver
+        )
+
         internal fun validateDownloadableAudioUrl(url: String): String? {
             if (url.isBlank()) return "No downloadable audio URL available for this track."
             val parsed = runCatching { java.net.URI(url) }.getOrNull()
@@ -549,6 +629,13 @@ class MusicDownloadManager private constructor(
         internal fun sanitizeTrackKey(trackId: String): String {
             val cleaned = trackId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
             return cleaned.ifBlank { "track_${trackId.hashCode()}" }.take(80)
+        }
+
+        internal fun parseContentRangeTotal(contentRange: String?): Long? {
+            val raw = contentRange?.trim().orEmpty()
+            val slashIdx = raw.lastIndexOf('/')
+            if (slashIdx < 0 || slashIdx + 1 >= raw.length) return null
+            return raw.substring(slashIdx + 1).trim().toLongOrNull()?.takeIf { it > 0L }
         }
     }
 }

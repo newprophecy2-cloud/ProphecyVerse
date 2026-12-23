@@ -581,7 +581,9 @@ object NetworkModule {
             .connectionPool(sharedConnectionPool)
             .cache(null)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            // 60s read timeout: a slow-but-alive transfer on a poor network must not be
+            // aborted mid-stream (callTimeout stays 0 so long downloads are never killed).
+            .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
             .followRedirects(true)

@@ -859,6 +859,17 @@ private fun ActiveDownloadCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            // Live speed (Phase 5): only while actually downloading; VERIFYING/COMPLETED
+            // intentionally show no speed — the transfer is finished.
+            val liveSpeed = live?.speedBytesPerSec ?: 0L
+            if (item.downloadStatus == "DOWNLOADING" && liveSpeed > 0L) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Speed: ${Formatter.formatFileSize(context, liveSpeed)}/s",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
         }
     }
 }

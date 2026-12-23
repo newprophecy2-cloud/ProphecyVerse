@@ -235,4 +235,86 @@ class DownloadLifecycleFixTest {
         assertEquals("Download Completed", DownloadUiStatus.labelFor("COMPLETED"))
         assertEquals("Download Cancelled", DownloadUiStatus.labelFor("CANCELLED"))
     }
+
+    @Test
+    fun `restart reconciliation completes verifying download with valid file and pauses stuck rows`() = runBlocking {
+        val client = OkHttpClient.Builder().build()
+        val dm = DownloadManager.createForTesting(
+            context = context,
+            database = db,
+            okHttpClient = client,
+            publicVideoWriter = AndroidMediaStoreVideoWriter(context),
+            entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/x.mp4")) }
+        )
+
+        // Row 1: crashed during VERIFYING, final file present and valid -> COMPLETED.
+        val epDir = File(dm.getAppPrivateMediaDir(), "AnimeR/Episode_01").apply { mkdirs() }
+        val finalFile = File(epDir, "Episode_01.mp4").apply { writeBytes(ByteArray(1024) { 7 }) }
+        db.downloadDao().upsertDownload(
+            com.example.data.local.DownloadEntry(
+                id = "ep_r1", animeId = "anime_r", animeTitle = "AnimeR",
+                seasonNumber = 1, episodeNumber = 1, episodeTitle = "Ep 1",
+                localFilePath = finalFile.absolutePath, downloadStatus = "VERIFYING",
+                downloadedBytes = 1024L, totalBytes = 1024L, createdAt = 1L
+            )
+        )
+        // Row 2: crashed mid-DOWNLOADING -> PAUSED (resumable, never auto-restarted).
+        db.downloadDao().upsertDownload(
+            com.example.data.local.DownloadEntry(
+                id = "ep_r2", animeId = "anime_r", animeTitle = "AnimeR",
+                seasonNumber = 1, episodeNumber = 2, episodeTitle = "Ep 2",
+                downloadStatus = "DOWNLOADING", downloadedBytes = 500L, totalBytes = 2048L, createdAt = 2L
+            )
+        )
+        // Row 3: already COMPLETED with valid file -> untouched.
+        db.downloadDao().upsertDownload(
+            com.example.data.local.DownloadEntry(
+                id = "ep_r3", animeId = "anime_r", animeTitle = "AnimeR",
+                seasonNumber = 1, episodeNumber = 3, episodeTitle = "Ep 3",
+                localFilePath = finalFile.absolutePath, downloadStatus = "COMPLETED",
+                downloadedBytes = 1024L, totalBytes = 1024L, createdAt = 3L
+            )
+        )
+
+        // Constructing a second manager runs reconcileInterruptedDownloads() in init.
+        DownloadManager.createForTesting(
+            context = context,
+            database = db,
+            okHttpClient = client,
+            publicVideoWriter = AndroidMediaStoreVideoWriter(context),
+            entitlementVerifier = { _, _ -> DownloadDestination.INTERNAL_APP_STORAGE },
+            sourceResolver = { _, _, _, _ -> Result.success(fakePlayback("https://cdn.example.com/x.mp4")) }
+        )
+
+        val deadline = System.currentTimeMillis() + 10_000L
+        while (System.currentTimeMillis() < deadline) {
+            val s1 = db.downloadDao().getDownload("ep_r1")?.downloadStatus
+            val s2 = db.downloadDao().getDownload("ep_r2")?.downloadStatus
+            if (s1 == "COMPLETED" && s2 == "PAUSED") break
+            Thread.sleep(50L)
+        }
+
+        assertEquals("COMPLETED", db.downloadDao().getDownload("ep_r1")?.downloadStatus)
+        assertEquals("PAUSED", db.downloadDao().getDownload("ep_r2")?.downloadStatus)
+        assertEquals("COMPLETED", db.downloadDao().getDownload("ep_r3")?.downloadStatus)
+        assertTrue(finalFile.exists())
+    }
+
+    @Test
+    fun `guarded status update never overwrites completed rows`() = runBlocking {
+        db.downloadDao().upsertDownload(
+            com.example.data.local.DownloadEntry(
+                id = "ep_g1", animeId = "anime_g", animeTitle = "AnimeG",
+                seasonNumber = 1, episodeNumber = 1,
+                downloadStatus = "COMPLETED", downloadedBytes = 10L, totalBytes = 10L, createdAt = 1L
+            )
+        )
+        val updated = db.downloadDao().updateStatusIfIn(
+            "ep_g1", "PAUSED",
+            listOf("QUEUED", "DOWNLOADING", "VERIFYING")
+        )
+        assertEquals(0, updated)
+        assertEquals("COMPLETED", db.downloadDao().getDownload("ep_g1")?.downloadStatus)
+    }
 }
