@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -319,38 +320,38 @@ class DownloadManager private constructor(
                         true
                     ).getOrNull()
                 }
+                val isMovie = mediaType.equals("movie", ignoreCase = true) ||
+                    seasonNumber == 0 || episodeId.startsWith("movie_")
+                val sanitizedAnime = animeTitle.ifBlank { animeId }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
+                val epLabel = if (isMovie) "Movie" else "Episode_${episodeNumber.toString().padStart(2, '0')}"
+                val episodeDir = File(mediaDir, "$sanitizedAnime/$epLabel").apply { mkdirs() }
+                val baseName = if (isMovie) sanitizedAnime else "Episode_${episodeNumber.toString().padStart(2, '0')}"
+                val finalFile = File(episodeDir, "$baseName.mp4")
+                val tempFile = File(episodeDir, "$baseName.tmp")
+                val hasPartialOnDisk = existing.downloadedBytes > 0L ||
+                    listOf(tempFile, File("${tempFile.absolutePath}.vid"), File("${tempFile.absolutePath}.aud"))
+                        .any { it.exists() && it.length() > 0L }
+
                 if (verified == null) {
+                    val err = resolutionResult.exceptionOrNull()
                     downloadDao.upsertDownload(
                         existing.copy(
                             downloadStatus = "FAILED",
-                            errorMessage = UserFacingErrorMapper.message(
-                                resolutionResult.exceptionOrNull(),
-                                "No verified downloadable source is ready yet. Please try again."
-                            )
+                            errorMessage = if (hasPartialOnDisk) {
+                                UserFacingErrorMapper.downloadMessage(err, hasPartialBytes = true)
+                            } else {
+                                UserFacingErrorMapper.message(
+                                    err,
+                                    "No verified downloadable source is ready yet. Please try again."
+                                )
+                            }
                         )
                     )
                     return@launch
                 }
 
                 // If the resolved source is a streaming manifest (HLS/DASH), pick a direct MP4 candidate instead.
-                val manifestHints = setOf("hls", "dash", "m3u8", "mpd")
-                val initialUrlLower = verified.directData.playbackUrl.substringBefore('?').lowercase()
-                if (verified.directData.urlType.lowercase() in manifestHints ||
-                    initialUrlLower.endsWith(".m3u8") || initialUrlLower.endsWith(".mpd")
-                ) {
-                    val directCandidates = verified.candidates.filter { cand ->
-                        cand.downloadable != false && cand.id != verified!!.source.id
-                    }.sortedByDescending { (it.sizeBytes ?: 0L) > 0L }
-                    val picked = directCandidates.firstOrNull { cand ->
-                        preferredQuality == null || cand.quality?.contains(preferredQuality, ignoreCase = true) == true
-                    } ?: directCandidates.firstOrNull()
-                    if (picked != null) {
-                        val directRes = sourceResolver(animeId, episode, picked.id, false).getOrNull()
-                        if (directRes != null) {
-                            verified = directRes
-                        }
-                    }
-                }
+                verified = preferDirectMp4CandidateIfManifest(verified, animeId, episode, preferredQuality)
 
                 val source = verified.source
                 val playData = verified.directData
@@ -372,30 +373,27 @@ class DownloadManager private constructor(
                     downloadDao.upsertDownload(
                         existing.copy(
                             downloadStatus = "FAILED",
-                            errorMessage = "No valid download URL available"
+                            errorMessage = if (hasPartialOnDisk) {
+                                "Video source expired. Your downloaded part is saved — tap Resume to continue."
+                            } else {
+                                "No valid download URL available"
+                            }
                         )
                     )
                     return@launch
                 }
 
-                val isMovie = mediaType.equals("movie", ignoreCase = true) ||
-                    seasonNumber == 0 || episodeId.startsWith("movie_")
                 if (targetDestination == DownloadDestination.PUBLIC_MEDIA_STORAGE) {
                     // Clean up any stale pending public record before starting/retrying so no duplicates linger.
                     pendingPublicRecords.remove(episodeId)?.let { publicVideoWriter.cleanupPendingVideo(it) }
                 }
-                // Download & verify into tempFile -> finalFile first so both INTERNAL and PUBLIC_MEDIA_STORAGE
-                // get full HTTP 206 Range resume, 416 100%-complete protection, and HLS/DASH support.
-                val sanitizedAnime = animeTitle.ifBlank { animeId }.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(48)
-                val epLabel = if (isMovie) "Movie" else "Episode_${episodeNumber.toString().padStart(2, '0')}"
-                val episodeDir = File(mediaDir, "$sanitizedAnime/$epLabel").apply { mkdirs() }
-                val baseName = if (isMovie) sanitizedAnime else "Episode_${episodeNumber.toString().padStart(2, '0')}"
-                val finalFile = File(episodeDir, "$baseName.mp4")
-                val tempFile = File(episodeDir, "$baseName.tmp")
 
                 // Refresh-aware loop: if the signed URL expires mid-transfer (401/403/404/410
-                // from the CDN), re-resolve a fresh authorized URL and resume from the exact
-                // partial byte offset instead of failing with "No playable source".
+                // from the CDN), re-resolve a fresh authorized URL for the active source and
+                // resume from the exact partial byte offset instead of failing with "No playable source".
+                var activeSourceId = source.id.takeIf { it.isNotBlank() } ?: preferredSourceId
+                var activeProtocolIsManifest = isManifestTarget(targetUrl, protocolHint)
+                var activeExpectedSize = source.sizeBytes?.takeIf { it > 0L } ?: existing.totalBytes
                 var currentUrl = targetUrl
                 var currentHeaders = headers
                 var currentHint = protocolHint
@@ -419,19 +417,35 @@ class DownloadManager private constructor(
                         if (refreshAttempts >= MAX_SOURCE_REFRESHES) throw expired
                         refreshAttempts++
                         val partialBytes = if (tempFile.exists()) tempFile.length() else 0L
-                        Log.w(TAG, "Source expired for $episodeId at $partialBytes bytes; refreshing source (attempt $refreshAttempts/$MAX_SOURCE_REFRESHES)")
+                        Log.w(TAG, "Source expired for $episodeId at $partialBytes bytes; refreshing source=$activeSourceId (attempt $refreshAttempts/$MAX_SOURCE_REFRESHES)")
                         downloadDao.updateStatusIfIn(episodeId, "REFRESHING_SOURCE", listOf("DOWNLOADING", "PREPARING", "RECONNECTING", "QUEUED", "RESUMING"))
-                        val refreshed = sourceResolver(animeId, episode, preferredSourceId, true).getOrNull()
+                        var refreshed = sourceResolver(animeId, episode, activeSourceId, true).getOrNull()
+                        if (refreshed != null && !activeProtocolIsManifest) {
+                            refreshed = preferDirectMp4CandidateIfManifest(refreshed, animeId, episode, existing.quality ?: preferredQuality)
+                        }
                         val freshUrl = refreshed?.directData?.playbackUrl
                         if (refreshed == null || freshUrl.isNullOrBlank() ||
                             !com.example.data.streaming.SafePlaybackHeaders.isValidStreamUrl(freshUrl)
                         ) {
                             throw expired
                         }
-                        // Same content, new signed URL: keep .tmp/.segmeta and resume via Range.
+                        val freshHint = refreshed.directData.urlType
+                        val newIsManifest = isManifestTarget(freshUrl, freshHint)
+                        val newExpectedSize = refreshed.source.sizeBytes?.takeIf { it > 0L } ?: 0L
+                        val knownDbTotal = downloadDao.getDownload(episodeId)?.totalBytes ?: activeExpectedSize
+                        val incompatiblePartial = (newIsManifest != activeProtocolIsManifest) ||
+                            (!newIsManifest && knownDbTotal > 0L && newExpectedSize > 0L && newExpectedSize != knownDbTotal)
+                        if (incompatiblePartial) {
+                            Log.w(TAG, "Refreshed source for $episodeId is incompatible with partial file; clearing stale partial state")
+                            cleanupPartialFiles(tempFile)
+                            downloadDao.updateProgressIfNotCompleted(episodeId, "REFRESHING_SOURCE", 0L, newExpectedSize)
+                        }
+                        activeSourceId = refreshed.source.id.takeIf { it.isNotBlank() } ?: activeSourceId
+                        activeProtocolIsManifest = newIsManifest
+                        if (newExpectedSize > 0L) activeExpectedSize = newExpectedSize
                         currentUrl = freshUrl
                         currentHeaders = refreshed.directData.headers
-                        currentHint = refreshed.directData.urlType
+                        currentHint = freshHint
                         downloadDao.updateStatusIfIn(episodeId, "DOWNLOADING", listOf("REFRESHING_SOURCE"))
                     }
                 }
@@ -446,7 +460,7 @@ class DownloadManager private constructor(
                     val hasPartial = current.downloadedBytes > 0L ||
                         (current.localFilePath.isNullOrBlank() && runCatching {
                             val dir = getAppPrivateMediaDir()
-                            dir.walkTopDown().any { it.isFile && it.name.endsWith(".tmp") && it.length() > 0L }
+                            dir.walkTopDown().any { it.isFile && (it.name.endsWith(".tmp") || it.name.endsWith(".vid")) && it.length() > 0L }
                         }.getOrDefault(false))
                     downloadDao.upsertDownload(
                         current.copy(
@@ -548,6 +562,14 @@ class DownloadManager private constructor(
         protocolHint: String?
     ) = withContext(Dispatchers.IO) {
         if (completedDownloadIds.contains(episodeId)) return@withContext
+
+        // Bug A fix: route HLS/DASH manifests directly to the segment downloader BEFORE
+        // sending any HTTP Range header or deleting tempFile/.segmeta.
+        if (isManifestTarget(url, protocolHint)) {
+            downloadManifestAndFinalize(episodeId, url, headers, tempFile, finalFile, entry)
+            return@withContext
+        }
+
         var downloadedBytes = if (tempFile.exists()) tempFile.length() else 0L
 
         val effectiveHeaders = sanitizeDownloadHeaders(url, headers)
@@ -572,6 +594,13 @@ class DownloadManager private constructor(
             response = okHttpClient.newCall(noRefReq).execute()
         }
         if (downloadedBytes > 0L && response.isSuccessful && response.code != 206) {
+            // Check Content-Type before deleting tempFile: if this turned out to be a manifest
+            // without a .m3u8/.mpd hint, preserve tempFile/.segmeta and route to manifest flow.
+            if (isManifestResponse(response, url, protocolHint)) {
+                response.close()
+                downloadManifestAndFinalize(episodeId, url, headers, tempFile, finalFile, entry)
+                return@withContext
+            }
             // The server ignored Range (or returned a non-partial 200 full response). Restart from byte zero.
             response.close()
             tempFile.delete()
@@ -583,12 +612,17 @@ class DownloadManager private constructor(
             ).execute()
         }
         if (downloadedBytes > 0L && response.code == 206) {
-            val returnedOffset = response.header("Content-Range")
+            val contentRange = response.header("Content-Range")
+            val returnedOffset = contentRange
                 ?.substringAfter("bytes ", "")
                 ?.substringBefore('-')
                 ?.toLongOrNull()
-            if (returnedOffset != downloadedBytes) {
-                // Never append bytes unless the server confirms the exact requested offset.
+            val returnedTotal = parseContentRangeTotalBytes(contentRange)
+            val persistedTotal = downloadDao.getDownload(episodeId)?.totalBytes?.takeIf { it > 0L }
+                ?: entry.totalBytes.takeIf { it > 0L }
+            val totalMismatch = persistedTotal != null && returnedTotal != null && returnedTotal != persistedTotal
+            if (returnedOffset != downloadedBytes || totalMismatch) {
+                // Never append bytes unless the server confirms the exact requested offset and total size.
                 response.close()
                 tempFile.delete()
                 downloadedBytes = 0L
@@ -601,8 +635,10 @@ class DownloadManager private constructor(
         }
         if (!response.isSuccessful && response.code != 206) {
             if (response.code == 416) {
-                val rangeTotal = parseContentRangeTotalBytes(response.header("Content-Range"))
+                val persistedTotal = downloadDao.getDownload(episodeId)?.totalBytes?.takeIf { it > 0L }
                     ?: entry.totalBytes.takeIf { it > 0L }
+                val rangeTotal = parseContentRangeTotalBytes(response.header("Content-Range"))
+                    ?: persistedTotal
                 response.close()
                 // Critical fix: if tempFile is ALREADY at 100% of server total, verify & finalize instead of deleting and restarting from 1%!
                 if (tempFile.exists() && tempFile.length() > 0L && rangeTotal != null && tempFile.length() == rangeTotal) {
@@ -679,12 +715,14 @@ class DownloadManager private constructor(
         val job = activeJobs[episodeId]
         if (job == null || !job.isActive) {
             // Segment download stopped early (job replaced/cancelled without pauseDownload).
-            // Persist PAUSED with the bytes actually on disk so it resumes instead of
-            // freezing forever at a partial percentage in DOWNLOADING.
-            val onDisk = listOf(tempFile, File("${tempFile.absolutePath}.vid"), File("${tempFile.absolutePath}.aud"))
-                .sumOf { if (it.exists()) it.length() else 0L }
-            downloadDao.updateProgress(episodeId, "PAUSED", onDisk, entry.totalBytes)
-            removeLiveProgress(episodeId)
+            // Persist PAUSED with NonCancellable so Room writes reliably even on job cancel.
+            withContext(NonCancellable) {
+                val onDisk = listOf(tempFile, File("${tempFile.absolutePath}.vid"), File("${tempFile.absolutePath}.aud"))
+                    .sumOf { if (it.exists()) it.length() else 0L }
+                val latestTotal = downloadDao.getDownload(episodeId)?.totalBytes ?: entry.totalBytes
+                downloadDao.updateProgressIfNotCompleted(episodeId, "PAUSED", onDisk, latestTotal)
+                removeLiveProgress(episodeId)
+            }
             return
         }
         if (finalFile.exists() && finalFile.canRead() && finalFile.length() > 0L) {
@@ -864,12 +902,53 @@ class DownloadManager private constructor(
         }
     }
 
-    private fun isManifestResponse(response: okhttp3.Response, url: String, protocolHint: String?): Boolean {
+    private suspend fun preferDirectMp4CandidateIfManifest(
+        initial: VerifiedEpisodePlayback,
+        animeId: String,
+        episode: EpisodeEntry,
+        preferredQuality: String?
+    ): VerifiedEpisodePlayback {
+        if (!isManifestTarget(initial.directData.playbackUrl, initial.directData.urlType)) {
+            return initial
+        }
+        val directCandidates = initial.candidates.filter { cand ->
+            cand.downloadable != false && cand.id != initial.source.id
+        }.sortedByDescending { (it.sizeBytes ?: 0L) > 0L }
+        val picked = directCandidates.firstOrNull { cand ->
+            preferredQuality == null || cand.quality?.contains(preferredQuality, ignoreCase = true) == true
+        } ?: directCandidates.firstOrNull()
+        if (picked != null) {
+            val directRes = sourceResolver(animeId, episode, picked.id, false).getOrNull()
+            if (directRes != null) {
+                return directRes
+            }
+        }
+        return initial
+    }
+
+    private fun cleanupPartialFiles(tempFile: File) {
+        val candidates = listOf(
+            tempFile,
+            File("${tempFile.absolutePath}.segmeta"),
+            File("${tempFile.absolutePath}.vid"),
+            File("${tempFile.absolutePath}.vid.segmeta"),
+            File("${tempFile.absolutePath}.aud"),
+            File("${tempFile.absolutePath}.aud.segmeta"),
+            File("${tempFile.absolutePath}.mux")
+        )
+        candidates.forEach { runCatching { if (it.exists()) it.delete() } }
+    }
+
+    private fun isManifestTarget(url: String, protocolHint: String?): Boolean {
         val hint = protocolHint.orEmpty().lowercase()
         val path = url.substringBefore('?').lowercase()
-        val contentType = response.header("Content-Type").orEmpty().lowercase()
         return hint in setOf("hls", "dash", "m3u8", "mpd") ||
-            path.endsWith(".m3u8") || path.endsWith(".mpd") ||
+            path.endsWith(".m3u8") || path.endsWith(".mpd")
+    }
+
+    private fun isManifestResponse(response: okhttp3.Response, url: String, protocolHint: String?): Boolean {
+        val contentType = response.header("Content-Type").orEmpty().lowercase()
+        return isManifestTarget(url, protocolHint) ||
             contentType.contains("mpegurl") || contentType.contains("m3u8") ||
             contentType.contains("dash+xml") || contentType.contains("application/mpd")
     }
@@ -921,12 +1000,17 @@ class DownloadManager private constructor(
                 val currentJob = activeJobs[episodeId]
                 if (currentJob == null || !currentJob.isActive) {
                     // NEVER exit silently: a job can become inactive without pauseDownload()
-                    // running (e.g. the lazy job was replaced/cancelled by a duplicate call,
-                    // or the process was recreated). Persist progress + PAUSED so the row is
-                    // resumable instead of frozen at e.g. 27% in DOWNLOADING forever.
-                    output.flush()
-                    downloadDao.updateProgress(episodeId, "PAUSED", currentDownloaded, totalBytes)
-                    removeLiveProgress(episodeId)
+                    // running (e.g. cancelled directly or process recreated). Flush and persist
+                    // PAUSED inside NonCancellable so Room writes reliably even on cancellation,
+                    // while never overwriting COMPLETED or zeroing out a valid totalBytes.
+                    withContext(NonCancellable) {
+                        runCatching { output.flush() }
+                        if (!completedDownloadIds.contains(episodeId)) {
+                            val persistedTotal = maxOf(totalBytes, downloadDao.getDownload(episodeId)?.totalBytes ?: 0L)
+                            downloadDao.updateProgressIfNotCompleted(episodeId, "PAUSED", currentDownloaded, persistedTotal)
+                        }
+                        removeLiveProgress(episodeId)
+                    }
                     return@withContext
                 }
 
@@ -1284,9 +1368,19 @@ class DownloadManager private constructor(
     private fun reconcileInterruptedDownloads() {
         scope.launch {
             runCatching {
-                val stuck = downloadDao.getDownloadsByStatus(
-                    listOf("VERIFYING", "DOWNLOADING", "QUEUED", "RESUMING", "PENDING_RESOLUTION", "SAVING_TO_STORAGE")
+                val interruptedStatuses = listOf(
+                    "PREPARING",
+                    "RECONNECTING",
+                    "REFRESHING_SOURCE",
+                    "FINALIZING",
+                    "VERIFYING",
+                    "DOWNLOADING",
+                    "QUEUED",
+                    "RESUMING",
+                    "PENDING_RESOLUTION",
+                    "SAVING_TO_STORAGE"
                 )
+                val stuck = downloadDao.getDownloadsByStatus(interruptedStatuses)
                 for (entry in stuck) {
                     if (activeDownloadIds.contains(entry.id)) continue
                     if (entry.downloadStatus == "VERIFYING" && isCompletedDownloadValid(entry)) {
@@ -1303,7 +1397,7 @@ class DownloadManager private constructor(
                         downloadDao.updateStatusIfIn(
                             entry.id,
                             "PAUSED",
-                            listOf("VERIFYING", "DOWNLOADING", "QUEUED", "RESUMING", "PENDING_RESOLUTION", "SAVING_TO_STORAGE")
+                            interruptedStatuses
                         )
                     }
                 }

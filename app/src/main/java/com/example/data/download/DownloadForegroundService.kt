@@ -52,47 +52,84 @@ class DownloadForegroundService : Service() {
         ensureChannel()
         acquireWakeLock()
         observeJob = scope.launch {
-            val manager = DownloadManager.getInstance(this@DownloadForegroundService)
-            manager.liveProgressMap.collectLatest { live ->
-                val active = live.values
-                if (active.isEmpty()) {
-                    // No live progress yet (e.g. still resolving source in PREPARING):
-                    // keep foreground service alive while a job is actually active.
-                    if (manager.hasActiveDownloads()) {
-                        startForegroundCompat(
-                            buildNotification("Preparing download…", "In progress", null)
-                        )
-                        return@collectLatest
+            val videoManager = DownloadManager.getInstance(this@DownloadForegroundService)
+            val musicManager = com.example.feature.musicsports.data.MusicDownloadManager.getInstance(this@DownloadForegroundService)
+            kotlinx.coroutines.flow.combine(
+                videoManager.liveProgressMap,
+                musicManager.downloadStates
+            ) { liveVideo, musicStates ->
+                liveVideo to musicStates
+            }.collectLatest { (liveVideo, musicStates) ->
+                val activeVideo = liveVideo.values
+                val activeMusic = musicStates.values.filter {
+                    it.status == com.example.feature.musicsports.data.MusicDownloadStatus.DOWNLOADING
+                }
+                val hasVideoJobs = videoManager.hasActiveDownloads()
+                val hasMusicJobs = musicManager.hasActiveDownloads()
+
+                if (shouldStopService(activeVideo.isNotEmpty(), activeMusic.isNotEmpty(), hasVideoJobs, hasMusicJobs)) {
+                    synchronized(stateLock) {
+                        // Re-check inside lock before stopping so a concurrent startIfNeeded()
+                        // cannot be dropped while the service is tearing down.
+                        if (!videoManager.hasActiveDownloads() && !musicManager.hasActiveDownloads()) {
+                            running = false
+                            stopForegroundCompat()
+                            stopSelf()
+                        }
                     }
-                    stopForegroundCompat()
-                    stopSelf()
                     return@collectLatest
                 }
-                val total = active.size
-                val doneCount = active.count { it.totalBytes > 0L && it.downloadedBytes >= it.totalBytes }
-                val overallPct = if (active.all { it.totalBytes > 0L }) {
-                    val sumDl = active.sumOf { it.downloadedBytes }
-                    val sumTotal = active.sumOf { it.totalBytes }
-                    if (sumTotal > 0L) ((sumDl * 100L) / sumTotal).toInt().coerceIn(0, 99) else null
-                } else null
-                val fastest = active.maxOfOrNull { it.speedBytesPerSec } ?: 0L
-                val notification = buildNotification(
-                    title = if (total == 1) "Downloading video…" else "Downloading $total videos…",
-                    text = buildString {
-                        overallPct?.let { append("$it%") }
-                        if (fastest > 0L) {
-                            if (isNotEmpty()) append(" • ")
-                            append(formatSpeed(fastest))
-                        }
-                        if (doneCount > 0) {
-                            if (isNotEmpty()) append(" • ")
-                            append("$doneCount finishing…")
-                        }
-                        if (isEmpty()) append("In progress")
-                    },
-                    progressPercent = overallPct
-                )
-                startForegroundCompat(notification)
+
+                if (activeVideo.isNotEmpty()) {
+                    val total = activeVideo.size
+                    val doneCount = activeVideo.count { it.totalBytes > 0L && it.downloadedBytes >= it.totalBytes }
+                    val overallPct = if (activeVideo.all { it.totalBytes > 0L }) {
+                        val sumDl = activeVideo.sumOf { it.downloadedBytes }
+                        val sumTotal = activeVideo.sumOf { it.totalBytes }
+                        if (sumTotal > 0L) ((sumDl * 100L) / sumTotal).toInt().coerceIn(0, 99) else null
+                    } else null
+                    val fastest = activeVideo.maxOfOrNull { it.speedBytesPerSec } ?: 0L
+                    val notification = buildNotification(
+                        title = if (total == 1) "Downloading video…" else "Downloading $total videos…",
+                        text = buildString {
+                            overallPct?.let { append("$it%") }
+                            if (fastest > 0L) {
+                                if (isNotEmpty()) append(" • ")
+                                append(formatSpeed(fastest))
+                            }
+                            if (doneCount > 0) {
+                                if (isNotEmpty()) append(" • ")
+                                append("$doneCount finishing…")
+                            }
+                            if (isEmpty()) append("In progress")
+                        },
+                        progressPercent = overallPct
+                    )
+                    startForegroundCompat(notification)
+                } else if (activeMusic.isNotEmpty()) {
+                    val total = activeMusic.size
+                    val pct = activeMusic.firstOrNull()?.progressPercent?.coerceIn(0, 99)
+                    val fastest = activeMusic.maxOfOrNull { it.speedBytesPerSec } ?: 0L
+                    val notification = buildNotification(
+                        title = if (total == 1) "Downloading audio…" else "Downloading $total tracks…",
+                        text = buildString {
+                            pct?.let { append("$it%") }
+                            if (fastest > 0L) {
+                                if (isNotEmpty()) append(" • ")
+                                append(formatSpeed(fastest))
+                            }
+                            if (isEmpty()) append("In progress")
+                        },
+                        progressPercent = pct
+                    )
+                    startForegroundCompat(notification)
+                } else {
+                    // No live progress yet (e.g. still resolving source in PREPARING):
+                    // keep foreground service alive while a job is actually active.
+                    startForegroundCompat(
+                        buildNotification("Preparing download…", "In progress", null)
+                    )
+                }
             }
         }
     }
@@ -101,9 +138,15 @@ class DownloadForegroundService : Service() {
         if (intent?.action == ACTION_CANCEL_ALL) {
             val manager = DownloadManager.getInstance(this)
             manager.cancelAllActiveDownloads()
+            synchronized(stateLock) {
+                running = false
+            }
             stopForegroundCompat()
             stopSelf()
             return START_NOT_STICKY
+        }
+        synchronized(stateLock) {
+            running = true
         }
         // Ensure foreground promptly (required within ~5s of startForegroundService).
         startForegroundCompat(
@@ -116,7 +159,9 @@ class DownloadForegroundService : Service() {
         observeJob?.cancel()
         releaseWakeLock()
         scope.cancel()
-        markStopped()
+        synchronized(stateLock) {
+            running = false
+        }
         super.onDestroy()
     }
 
@@ -231,26 +276,43 @@ class DownloadForegroundService : Service() {
         private const val ACTION_CANCEL_ALL = "com.prophecy.verse.action.CANCEL_ALL_DOWNLOADS"
         private const val MAX_WAKE_LOCK_MS = 12L * 60L * 60L * 1000L
 
+        private val stateLock = Any()
+
         @Volatile
         private var running = false
 
+        internal fun shouldStopService(
+            hasVideoLive: Boolean,
+            hasMusicLive: Boolean,
+            hasActiveVideoJobs: Boolean,
+            hasActiveMusicJobs: Boolean
+        ): Boolean = !hasVideoLive && !hasMusicLive && !hasActiveVideoJobs && !hasActiveMusicJobs
+
         /** Starts the service if not already running. Safe to call repeatedly. */
         fun startIfNeeded(context: Context) {
-            if (running) return
-            running = true
+            synchronized(stateLock) {
+                if (running) return
+                running = true
+            }
             try {
                 ContextCompat.startForegroundService(
                     context.applicationContext,
                     Intent(context.applicationContext, DownloadForegroundService::class.java)
                 )
             } catch (e: Exception) {
-                running = false
+                synchronized(stateLock) {
+                    running = false
+                }
                 Log.w(TAG, "Could not start download foreground service: ${e.message}")
             }
         }
 
         internal fun markStopped() {
-            running = false
+            synchronized(stateLock) {
+                running = false
+            }
         }
+
+        internal fun isRunningForTesting(): Boolean = running
     }
 }

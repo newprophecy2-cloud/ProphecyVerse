@@ -85,15 +85,16 @@ object UserFacingErrorMapper {
                 lower.contains("cancelled") || lower.contains("canceled") -> DownloadFailureKind.CANCELLED
             lower.contains("insufficient storage") || lower.contains("no space") ||
                 lower.contains("enospc") -> DownloadFailureKind.INSUFFICIENT_STORAGE
-            lower.contains("size mismatch") || lower.contains("incomplete download") ||
+            lower.contains("size mismatch") ||
                 lower.contains("empty or unavailable") || lower.contains("failed to finalize") ||
                 lower.contains("verification") -> DownloadFailureKind.VERIFICATION_FAILED
-            hasCode(401) || hasCode(403) || hasCode(404) || hasCode(410) ||
+            hasCode(400) || hasCode(401) || hasCode(403) || hasCode(404) || hasCode(410) ||
                 lower.contains("expired") -> DownloadFailureKind.SOURCE_EXPIRED
             hasCode(429) || hasCode(408) || hasCode(500) || hasCode(502) ||
                 hasCode(503) || hasCode(504) -> DownloadFailureKind.SERVER_UNAVAILABLE
             chain.any { it is SocketTimeoutException || it is UnknownHostException ||
                 it is ConnectException || it is NoRouteToHostException } ||
+                lower.contains("incomplete download") ||
                 lower.contains("timeout") || lower.contains("failed to connect") ||
                 lower.contains("unable to resolve host") || lower.contains("network is unreachable") ||
                 lower.contains("connection abort") || lower.contains("premature") ||

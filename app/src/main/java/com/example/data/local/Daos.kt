@@ -498,6 +498,9 @@ interface DownloadDao {
     @Query("UPDATE download_entries SET downloadStatus = :status, downloadedBytes = :downloaded, totalBytes = :total WHERE id = :id")
     suspend fun updateProgress(id: String, status: String, downloaded: Long, total: Long)
 
+    @Query("UPDATE download_entries SET downloadStatus = :status, downloadedBytes = :downloaded, totalBytes = CASE WHEN :total > 0 THEN :total ELSE totalBytes END WHERE id = :id AND downloadStatus != 'COMPLETED'")
+    suspend fun updateProgressIfNotCompleted(id: String, status: String, downloaded: Long, total: Long): Int
+
     @Query("UPDATE download_entries SET downloadStatus = :status WHERE id = :id AND downloadStatus IN (:expectedStatuses)")
     suspend fun updateStatusIfIn(id: String, status: String, expectedStatuses: List<String>): Int
 

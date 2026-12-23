@@ -375,9 +375,14 @@ object NetworkModule {
         okhttp3.ConnectionPool(8, 90, TimeUnit.SECONDS)
     }
 
+    private val downloadConnectionPool: okhttp3.ConnectionPool by lazy {
+        okhttp3.ConnectionPool(12, 90, TimeUnit.SECONDS)
+    }
+
     fun evictStaleConnections() {
         dohCache.clear()
         runCatching { sharedConnectionPool.evictAll() }
+        runCatching { downloadConnectionPool.evictAll() }
     }
 
     @Volatile
@@ -578,7 +583,7 @@ object NetworkModule {
     val downloadOkHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(ipv4FirstDns)
-            .connectionPool(sharedConnectionPool)
+            .connectionPool(downloadConnectionPool)
             .cache(null)
             .connectTimeout(15, TimeUnit.SECONDS)
             // 60s read timeout: a slow-but-alive transfer on a poor network must not be

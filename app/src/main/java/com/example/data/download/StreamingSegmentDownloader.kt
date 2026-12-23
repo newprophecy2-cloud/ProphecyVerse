@@ -239,30 +239,23 @@ object StreamingSegmentDownloader {
         }
         outFile.parentFile?.mkdirs()
 
-        // Segments are fetched with bounded concurrency (4 in flight) but WRITTEN strictly
-        // in playlist order, so the output file is byte-identical to the old sequential
-        // implementation. Each in-flight segment is one small HLS/DASH chunk in memory
-        // (typically < 2 MiB); the whole video is never loaded into RAM. The semaphore
-        // bounds both concurrent HTTP requests and in-memory buffers.
+        // Segments are fetched with a sliding window of bounded concurrency (4 in flight)
+        // and WRITTEN strictly in playlist order, so the output file is byte-identical
+        // while avoiding head-of-line stalls across fixed batches.
         val fetchSemaphore = Semaphore(MAX_CONCURRENT_SEGMENT_FETCHES)
         BufferedOutputStream(FileOutputStream(outFile, startIndex > 0), 256 * 1024).use { out ->
             var lastSpeedAt = System.currentTimeMillis()
             var bytesSinceSpeed = 0L
             var currentSpeed = 0L
-            var idx = startIndex
+            var nextFetchIdx = startIndex
+            var writtenIdx = startIndex
 
-            while (idx < totalSegments) {
-                if (isCancelledOrPaused()) {
-                    out.flush()
-                    metaFile.writeText("$idx:$streamBytes")
-                    return baseBytesDone + streamBytes
-                }
-
-                // Launch up to MAX_CONCURRENT_SEGMENT_FETCHES fetches for the next segments,
-                // then await/write them in order.
-                val windowEnd = minOf(idx + MAX_CONCURRENT_SEGMENT_FETCHES, totalSegments)
-                val fetched: List<ByteArray> = coroutineScope {
-                    (idx until windowEnd).map { segIdx ->
+            coroutineScope {
+                val window = ArrayDeque<Deferred<ByteArray>>(MAX_CONCURRENT_SEGMENT_FETCHES)
+                fun enqueueNext() {
+                    if (nextFetchIdx >= totalSegments) return
+                    val segIdx = nextFetchIdx++
+                    window.addLast(
                         async(Dispatchers.IO) {
                             fetchSemaphore.withPermit {
                                 val segBytes = fetchBytes(okHttpClient, stream.segments[segIdx], headers)
@@ -273,14 +266,35 @@ object StreamingSegmentDownloader {
                                 }
                             }
                         }
-                    }.awaitAll()
+                    )
                 }
-                for (offset in fetched.indices) {
-                    val finalBytes = fetched[offset]
+
+                repeat(minOf(MAX_CONCURRENT_SEGMENT_FETCHES, totalSegments - startIndex)) {
+                    enqueueNext()
+                }
+
+                while (window.isNotEmpty()) {
+                    if (isCancelledOrPaused()) {
+                        window.forEach { it.cancel() }
+                        out.flush()
+                        metaFile.writeText("$writtenIdx:$streamBytes")
+                        return@coroutineScope
+                    }
+
+                    val finalBytes = window.removeFirst().await()
+                    if (isCancelledOrPaused()) {
+                        window.forEach { it.cancel() }
+                        out.flush()
+                        metaFile.writeText("$writtenIdx:$streamBytes")
+                        return@coroutineScope
+                    }
+
+                    // Keep the pipeline full before writing to disk.
+                    enqueueNext()
+
                     out.write(finalBytes)
                     streamBytes += finalBytes.size
                     bytesSinceSpeed += finalBytes.size
-                    val writtenIdx = idx + offset
 
                     val now = System.currentTimeMillis()
                     if (now - lastSpeedAt >= 1000L) {
@@ -298,8 +312,11 @@ object StreamingSegmentDownloader {
                         totalBytesSoFar + remainingSegs.toLong() * 16_384L
                     )
                     onProgress(totalBytesSoFar, estimatedTotal, currentSpeed)
+                    writtenIdx++
                 }
-                idx = windowEnd
+            }
+            if (isCancelledOrPaused()) {
+                return baseBytesDone + streamBytes
             }
             out.flush()
         }
@@ -513,7 +530,7 @@ object StreamingSegmentDownloader {
         return ResolvedHlsStreams(chosenVideoUrl, videoText, chosenAudioUrl, audioText)
     }
 
-    private fun parseHlsPlaylist(
+    private suspend fun parseHlsPlaylist(
         playlistUrl: String,
         text: String,
         client: OkHttpClient,
@@ -675,12 +692,17 @@ object StreamingSegmentDownloader {
             headers.forEach { if (it.size >= 2) header(it[0], it[1]) }
         }.get().build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                if (resp.code in setOf(400, 401, 403, 404, 410)) {
+                    throw SourceExpiredStreamException("HTTP ${resp.code}")
+                }
+                throw IOException("HTTP ${resp.code}")
+            }
             return resp.body?.string().orEmpty()
         }
     }
 
-    private fun fetchBytes(client: OkHttpClient, url: String, headers: List<List<String>>): ByteArray {
+    private suspend fun fetchBytes(client: OkHttpClient, url: String, headers: List<List<String>>): ByteArray {
         var lastError: IOException? = null
         for (attempt in 1..3) {
             try {
@@ -692,9 +714,7 @@ object StreamingSegmentDownloader {
                         if (resp.code in setOf(400, 401, 403, 404, 410)) {
                             // Expired signed segment URL: let the caller refresh the
                             // source and resume from .segmeta instead of failing the
-                            // whole download. (400 stays non-retryable only if it is
-                            // not an expiry-style rejection — treat uniformly here;
-                            // refresh is bounded by the caller.)
+                            // whole download.
                             throw SourceExpiredStreamException("HTTP ${resp.code}")
                         }
                         throw IOException("HTTP ${resp.code}")
@@ -708,7 +728,7 @@ object StreamingSegmentDownloader {
             } catch (e: IOException) {
                 lastError = e
                 if (attempt < 3) {
-                    runCatching { Thread.sleep(400L * attempt) }
+                    kotlinx.coroutines.delay(400L * attempt)
                 }
             }
         }

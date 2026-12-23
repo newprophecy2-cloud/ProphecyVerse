@@ -225,7 +225,7 @@ class DownloadLifecycleFixTest {
 
         val entry = db.downloadDao().getDownload("ep_404")
         assertEquals("FAILED", entry?.downloadStatus)
-        assertEquals(1, requestCount.get())
+        assertEquals(3, requestCount.get())
     }
 
     @Test

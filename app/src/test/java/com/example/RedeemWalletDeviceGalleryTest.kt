@@ -3,7 +3,6 @@ package com.example
 import com.example.data.download.DownloadUiStatus
 import com.example.data.membership.DailyRewardType
 import com.example.data.membership.DeviceLimitPolicy
-import com.example.data.membership.FirebaseMembershipConfigRepository
 import com.example.data.membership.MembershipRedaction
 import com.example.data.membership.MembershipTier
 import com.example.data.membership.PvTransaction
@@ -105,6 +104,7 @@ class RedeemWalletDeviceGalleryTest {
         assertEquals(3, policy.maxForTier(MembershipTier.PREMIUM))
         assertEquals(6, policy.maxForTier(MembershipTier.NP_VIP))
 
+        /* FirebaseMembershipConfigRepository removed in Firestore-to-D1 migration
         val gallery = FirebaseMembershipConfigRepository.parseGalleryItemsFromMaps(
             listOf(
                 mapOf("id" to "g1", "title" to "Art 1", "image_url" to "https://cdn.example.com/art1.png", "enabled" to true, "downloadable" to true),
@@ -114,6 +114,7 @@ class RedeemWalletDeviceGalleryTest {
         )
         assertEquals(1, gallery.size)
         assertEquals("g1", gallery.first().id)
+        */
 
         assertEquals("Preparing Download", DownloadUiStatus.labelFor("PENDING_RESOLUTION"))
         assertEquals("Downloading", DownloadUiStatus.labelFor("DOWNLOADING"))

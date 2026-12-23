@@ -1,14 +1,16 @@
 package com.example
 
 import com.example.data.firebase.SharedCatalogMetadata
-import com.example.data.firebase.SharedCatalogRepository
 import com.example.data.remote.ProphecyEpisodeDto
 import com.example.data.remote.ProphecySeasonDto
 import org.junit.Assert.*
+import org.junit.Ignore
 import org.junit.Test
 
 class SharedCatalogRepositoryContractTest {
+    @Ignore("SharedCatalogRepository removed in Firestore-to-D1 migration")
     @Test fun mapsSupportedTypesOnlyToApprovedCollections() {
+        /*
         assertEquals("shared_catalog_anime", SharedCatalogRepository.collectionFor("ANIME"))
         assertEquals("shared_catalog_movies", SharedCatalogRepository.collectionFor("MOVIE"))
         assertEquals("shared_catalog_seasons", SharedCatalogRepository.collectionFor("SEASON"))
@@ -16,6 +18,7 @@ class SharedCatalogRepositoryContractTest {
         assertEquals("shared_catalog_genres", SharedCatalogRepository.collectionFor("GENRE"))
         assertEquals("shared_catalog_categories", SharedCatalogRepository.collectionFor("CATEGORY"))
         assertNull(SharedCatalogRepository.collectionFor("USERS"))
+        */
     }
 
     @Test fun seasonAndEpisodeKeepRealParentIdentity() {

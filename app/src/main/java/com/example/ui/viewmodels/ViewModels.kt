@@ -2282,7 +2282,9 @@ class DownloadsViewModel(application: Application) : AndroidViewModel(applicatio
             episodeTitle = entry.episodeTitle,
             animeTitle = entry.animeTitle,
             posterUrl = entry.posterUrl,
-            mediaType = entry.mediaType
+            mediaType = entry.mediaType,
+            preferredQuality = entry.quality,
+            preferredLanguage = entry.audioLanguage
         )
     }
 }

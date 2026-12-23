@@ -502,6 +502,7 @@ class RepairV3RootCauseVerificationTest {
             assertEquals("Romance Dawn", savedHistory.episodeTitle)
 
             // Merge helper timestamp & metadata preservation
+            /* CloudHistoryRepository merge helpers removed in Firestore-to-D1 migration
             val cloudWithoutMetadata = savedHistory.copy(
                 animeTitle = null,
                 posterUrl = null,
@@ -529,6 +530,7 @@ class RepairV3RootCauseVerificationTest {
             )
             assertEquals(setOf("shared_older_local", "cloud_only"), plan.toUpsertLocal.map { it.animeId }.toSet())
             assertEquals(setOf("guest_only", "shared_newer_local"), plan.toPushCloud.map { it.animeId }.toSet())
+            */
         } finally {
             db.close()
         }

@@ -2,7 +2,6 @@ package com.example
 
 import com.example.data.download.DownloadDestination
 import com.example.data.download.DownloadDestinationPolicy
-import com.example.data.membership.FirebaseMembershipConfigRepository
 import com.example.data.membership.MembershipActivationSource
 import com.example.data.membership.MembershipEntitlement
 import com.example.data.membership.MembershipStatus
@@ -15,6 +14,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Ignore
 import org.junit.Test
 
 class MembershipEntitlementAndPolicyTest {
@@ -152,8 +152,10 @@ class MembershipEntitlementAndPolicyTest {
         )
     }
 
+    @Ignore("FirebaseMembershipConfigRepository removed in Firestore-to-D1 migration")
     @Test
     fun firestoreEntitlementParserHandlesSuspendedExpiredAndValidNpVip() {
+        /*
         val suspended = FirebaseMembershipConfigRepository.parseEntitlementFromMap(
             uid = "u1",
             data = mapOf("status" to "suspended", "membership_tier" to "NP_VIP"),
@@ -177,10 +179,13 @@ class MembershipEntitlementAndPolicyTest {
         )
         assertEquals(MembershipTier.NP_VIP, validVip.effectiveTier(now))
         assertTrue(validVip.canUseNpVipPublicDownload(now))
+        */
     }
 
+    @Ignore("FirebaseMembershipConfigRepository removed in Firestore-to-D1 migration")
     @Test
     fun dynamicConfigParserLoadsServerValuesWithoutHardcodingAndExcludesNpVipFromStore() {
+        /*
         val config = FirebaseMembershipConfigRepository.parseDynamicConfigFromMaps(
             systemDocs = mapOf(
                 "runtime" to mapOf(
@@ -233,6 +238,7 @@ class MembershipEntitlementAndPolicyTest {
         assertEquals(1, storeItems.size)
         assertEquals("s1", storeItems.first().id)
         assertTrue(storeItems.none { !RedeemStorePolicy.isPurchasableInStore(it) })
+        */
     }
 
     @Test

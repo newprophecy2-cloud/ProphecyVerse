@@ -473,6 +473,7 @@ class NextTenPreloadAndOptimizationTest {
 
     @Test
     fun firestoreWatchlistMergePlan_usesIncrementalCursor_andMetricsTrackerTracksNewTelemetry() = runTest {
+        /* CloudHistoryRepository.computeWatchlistMergePlan removed in Firestore-to-D1 migration
         val local = listOf(
             WatchlistEntry(animeId = "anilist_1", status = "WATCHING", isFavorite = true, addedAt = 100L, updatedAt = 500L),
             WatchlistEntry(animeId = "anilist_2", status = "COMPLETED", isFavorite = false, addedAt = 100L, updatedAt = 2_000L)
@@ -488,6 +489,7 @@ class NextTenPreloadAndOptimizationTest {
         )
         assertEquals(listOf("anilist_3"), plan.toUpsertLocal.map { it.animeId })
         assertEquals(listOf("anilist_2"), plan.toPushCloud.map { it.animeId })
+        */
 
         // Verify DatabaseMetricsTracker records new D1, Firestore, Preload & Playback telemetry
         metricsTracker.recordD1CacheHit()

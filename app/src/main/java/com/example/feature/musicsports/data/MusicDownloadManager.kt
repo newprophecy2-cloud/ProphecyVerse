@@ -110,6 +110,8 @@ class MusicDownloadManager private constructor(
         if (f.exists()) f.length() else 0L
     }
 
+    fun hasActiveDownloads(): Boolean = activeJobs.values.any { it.isActive }
+
     fun downloadTrack(track: MusicTrack) {
         if (!isTrackDownloadable(track)) {
             updateState(
@@ -131,7 +133,8 @@ class MusicDownloadManager private constructor(
         if (getDownloadedTrack(track.id) != null) return
         if (activeJobs[track.id]?.isActive == true) return
 
-        val job = scope.launch {
+        com.example.data.download.DownloadForegroundService.startIfNeeded(appContext)
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
           try {
             downloadSemaphore.withPermit {
             try {
@@ -408,6 +411,7 @@ class MusicDownloadManager private constructor(
           }
         }
         activeJobs[track.id] = job
+        job.start()
     }
 
     fun pauseDownload(trackId: String) {

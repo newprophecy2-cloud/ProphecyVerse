@@ -1,8 +1,6 @@
 package com.example
 
 import com.example.data.firebase.FirestoreFailureCategory
-import com.example.data.firebase.FirestoreQuotaCooldown
-import com.example.data.firebase.FirestoreRequestGuard
 import com.example.data.local.EpisodeEntry
 import com.example.data.local.SeasonEntry
 import com.example.data.local.EpisodeSourceCandidateRecord
@@ -380,8 +378,10 @@ class SourceCacheAndQuotaGuardTest {
         prohibited.forEach { fragment -> assertFalse(fieldNames.any { it.contains(fragment) }) }
     }
 
+    @org.junit.Ignore("FirestoreQuotaCooldown removed in Firestore-to-D1 migration")
     @Test
     fun quotaCooldownIsExponentialBoundedAndResetOnSuccess() {
+        /*
         val cooldown = FirestoreQuotaCooldown(baseDelayMs = 1_000L, maxDelayMs = 5_000L)
         assertEquals(1_000L, cooldown.recordQuotaFailure(nowMs = 10_000L, jitterMs = 100L))
         assertEquals(1_100L, cooldown.remainingMs(10_000L))
@@ -392,10 +392,13 @@ class SourceCacheAndQuotaGuardTest {
         assertEquals(5_000L, cooldown.remainingMs(17_100L))
         cooldown.recordSuccess()
         assertEquals(0L, cooldown.remainingMs(17_101L))
+        */
     }
 
+    @org.junit.Ignore("FirestoreRequestGuard removed in Firestore-to-D1 migration")
     @Test
     fun firestoreQuotaPermissionAuthUnavailableTimeoutAndNetworkRemainDistinct() {
+        /*
         assertEquals(
             FirestoreFailureCategory.RESOURCE_EXHAUSTED,
             FirestoreRequestGuard.classifyFirestoreCodeName("RESOURCE_EXHAUSTED")
@@ -422,5 +425,6 @@ class SourceCacheAndQuotaGuardTest {
         )
         assertEquals(FirestoreFailureCategory.NETWORK_ERROR, FirestoreRequestGuard.classify(java.io.IOException("offline")))
         assertEquals(FirestoreFailureCategory.UNKNOWN_ERROR, FirestoreRequestGuard.classify(IllegalStateException("unknown")))
+        */
     }
 }
