@@ -82,7 +82,7 @@ fun TvNavigationRail(
     ) {
         Column(
             modifier = Modifier
-                .width(104.dp)
+                .width(132.dp)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -93,19 +93,20 @@ fun TvNavigationRail(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(MovieBoxBrand.copy(alpha = 0.16f))
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 10.dp, horizontal = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "ProphecyVerse",
                     color = MovieBoxBrandBright,
-                    fontSize = 11.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             items.forEach { item ->
                 val isSelected = currentRoute == item.route
@@ -114,14 +115,15 @@ fun TvNavigationRail(
                     verticalArrangement = Arrangement.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(
-                            if (isSelected) MovieBoxBrand.copy(alpha = 0.22f)
+                            if (isSelected) MovieBoxBrand.copy(alpha = 0.24f)
                             else Color.Transparent
                         )
                         .tvFocusableClickable(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             focusedBorderColor = MovieBoxBrandBright,
+                            focusedContainerColor = MovieBoxBrand.copy(alpha = 0.12f),
                             onClick = {
                                 if (currentRoute != item.route) {
                                     navController.navigate(item.route) {
@@ -132,20 +134,20 @@ fun TvNavigationRail(
                                 }
                             }
                         )
-                        .padding(vertical = 10.dp, horizontal = 6.dp)
+                        .padding(vertical = 11.dp, horizontal = 8.dp)
                         .testTag("tv_nav_item_${item.route}")
                 ) {
                     Icon(
                         imageVector = item.icon,
                         contentDescription = item.label,
                         tint = if (isSelected) MovieBoxBrandBright else TextSecondary,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = item.label,
                         color = if (isSelected) TextPrimary else TextSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 12.5.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

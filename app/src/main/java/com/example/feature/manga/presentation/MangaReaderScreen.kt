@@ -3,6 +3,7 @@ package com.example.feature.manga.presentation
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,9 +21,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
+import com.example.core.device.LocalIsTvDevice
+import com.example.ui.tv.tvFocusHighlight
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -84,10 +90,69 @@ fun MangaReaderScreen(
     val prevChapter = if (currentChapterIdx in 0 until allChapters.lastIndex) allChapters[currentChapterIdx + 1] else null
     val nextChapter = if (currentChapterIdx > 0) allChapters[currentChapterIdx - 1] else null
 
+    val isTv = LocalIsTvDevice.current
+    val readerFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(showControls, isTv) {
+        if (isTv && !showControls) {
+            runCatching { readerFocusRequester.requestFocus() }
+        }
+    }
+    BackHandler(enabled = isTv && showControls) {
+        showControls = false
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(prefs.background.colorHex))
+            .then(
+                if (isTv) {
+                    Modifier
+                        .focusRequester(readerFocusRequester)
+                        .focusable()
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.nativeKeyEvent.action != android.view.KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                            when (keyEvent.nativeKeyEvent.keyCode) {
+                                android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                                android.view.KeyEvent.KEYCODE_ENTER -> {
+                                    if (!showControls) {
+                                        showControls = true
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                android.view.KeyEvent.KEYCODE_BACK -> {
+                                    if (showControls) {
+                                        showControls = false
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    if (!showControls && prevChapter != null) {
+                                        onOpenChapter(prevChapter)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    if (!showControls && nextChapter != null) {
+                                        onOpenChapter(nextChapter)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                        }
+                } else {
+                    Modifier
+                }
+            )
             .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { showControls = !showControls },

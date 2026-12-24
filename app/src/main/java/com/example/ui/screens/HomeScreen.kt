@@ -9,6 +9,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import com.example.ui.tv.safeOpenExternalUrl
+import com.example.ui.tv.tvFocusHighlight
 import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -304,6 +305,7 @@ fun HomeScreen(
                     onClick = { com.example.data.notice.NoticeManager.getInstance(context).showNotice() },
                     modifier = Modifier
                         .size(34.dp)
+                        .tvFocusHighlight(shape = CircleShape)
                         .testTag("open_notice_button")
                 ) {
                     Icon(
@@ -318,6 +320,7 @@ fun HomeScreen(
                     onClick = { viewModel.refreshHome() },
                     modifier = Modifier
                         .size(34.dp)
+                        .tvFocusHighlight(shape = CircleShape)
                         .testTag("refresh_home_button")
                 ) {
                     if (isRefreshing) {
@@ -341,6 +344,7 @@ fun HomeScreen(
                         onClick = { showAccountDialog = true },
                         modifier = Modifier
                             .size(34.dp)
+                            .tvFocusHighlight(shape = CircleShape)
                             .testTag("topbar_login_button")
                     ) {
                         Icon(
@@ -357,7 +361,7 @@ fun HomeScreen(
                             .size(28.dp)
                             .clip(CircleShape)
                             .background(com.example.ui.theme.LocalAppThemePalette.current.brand)
-                            .clickable { showAccountDialog = true }
+                            .tvFocusableClickable(shape = CircleShape) { showAccountDialog = true }
                             .testTag("topbar_account_button"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -389,7 +393,7 @@ fun HomeScreen(
                             .weight(1f)
                             .height(34.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { homeRootSection = key }
+                            .tvFocusableClickable(shape = RoundedCornerShape(10.dp)) { homeRootSection = key }
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
@@ -1025,7 +1029,11 @@ private fun HeroCollabCoverSlide(
         modifier = Modifier
             .fillMaxWidth()
             .height(195.dp)
-            .clickable(enabled = com.example.data.collab.PartnersCollabRepository.isValidExternalUrl(cover.destinationUrl), onClick = onClick)
+            .tvFocusableClickable(
+                enabled = com.example.data.collab.PartnersCollabRepository.isValidExternalUrl(cover.destinationUrl),
+                shape = RoundedCornerShape(14.dp),
+                onClick = onClick
+            )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
@@ -1048,7 +1056,11 @@ private fun HeroCustomAdSlide(
             .fillMaxWidth()
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(enabled = slide.clickUrl.isNotBlank(), onClick = onClick),
+            .tvFocusableClickable(
+                enabled = slide.clickUrl.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+                onClick = onClick
+            ),
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark)
@@ -1263,7 +1275,9 @@ private fun HeroBannerSlide(
                     colors = ButtonDefaults.buttonColors(containerColor = com.example.ui.theme.LocalAppThemePalette.current.brand),
                     shape = RoundedCornerShape(18.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier.height(32.dp)
+                    modifier = Modifier
+                        .height(32.dp)
+                        .tvFocusHighlight(shape = RoundedCornerShape(18.dp))
                 ) {
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
@@ -1290,15 +1304,16 @@ fun AnimeRail(
     onAnimeClick: (String) -> Unit,
     testTagPrefix: String
 ) {
+    val isTv = com.example.core.device.LocalIsTvDevice.current
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        contentPadding = PaddingValues(horizontal = if (isTv) 28.dp else 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 9.dp),
         modifier = Modifier.testTag("${testTagPrefix}_rail")
     ) {
         items(animes, key = { it.id }) { anime ->
             AnimeCard(
                 anime = anime,
-                modifier = Modifier.width(114.dp),
+                modifier = Modifier.width(if (isTv) 148.dp else 114.dp),
                 onClick = { onAnimeClick(anime.id) }
             )
         }
@@ -1310,11 +1325,12 @@ fun ContinueWatchingCard(
     history: PlaybackHistory,
     onClick: () -> Unit
 ) {
+    val isTv = com.example.core.device.LocalIsTvDevice.current
     Card(
         modifier = Modifier
-            .width(230.dp)
+            .width(if (isTv) 270.dp else 230.dp)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(shape = RoundedCornerShape(8.dp), onClick = onClick)
             .testTag("continue_card_${history.id}"),
         shape = RoundedCornerShape(8.dp),
         border = BorderStroke(0.5.dp, com.example.ui.theme.LocalAppThemePalette.current.border),

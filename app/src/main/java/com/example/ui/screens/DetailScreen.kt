@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.tv.TvSidePanelDialog
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -205,6 +208,7 @@ fun DetailScreen(
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.55f))
+                                .tvFocusHighlight(shape = CircleShape)
                                 .align(Alignment.TopStart)
                                 .testTag("detail_back_button")
                         ) {
@@ -962,13 +966,8 @@ fun DetailScreen(
         // Episode Sources Bottom Sheet
         if (selectedEpisodeForSources != null) {
             val ep = selectedEpisodeForSources!!
-            val sheetState = rememberModalBottomSheetState()
-
-            ModalBottomSheet(
-                onDismissRequest = { viewModel.closeSourceChooser() },
-                sheetState = sheetState,
-                containerColor = SurfaceDark
-            ) {
+            val isTv = com.example.core.device.LocalIsTvDevice.current
+            val sourceSheetContent: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1084,6 +1083,20 @@ fun DetailScreen(
                             Text("No source candidates were returned; the API did not confirm that the list is empty.", color = TextMuted, fontSize = 12.sp)
                         }
                     }
+                }
+            }
+            if (isTv) {
+                TvSidePanelDialog(onDismiss = { viewModel.closeSourceChooser() }) {
+                    sourceSheetContent()
+                }
+            } else {
+                val sheetState = rememberModalBottomSheetState()
+                ModalBottomSheet(
+                    onDismissRequest = { viewModel.closeSourceChooser() },
+                    sheetState = sheetState,
+                    containerColor = SurfaceDark
+                ) {
+                    sourceSheetContent()
                 }
             }
         }

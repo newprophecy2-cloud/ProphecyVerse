@@ -28,7 +28,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -282,8 +286,11 @@ fun PlayerScreen(
 
     val authManager = remember { com.example.data.firebase.AuthManager.getInstance(context) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    val isTv = com.example.core.device.LocalIsTvDevice.current
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember(isTv) { mutableStateOf(isTv) }
+    val playerSurfaceFocusRequester = remember { FocusRequester() }
+    val playPauseFocusRequester = remember { FocusRequester() }
     var areControlsVisible by remember { mutableStateOf(true) }
     var isControlsLocked by remember { mutableStateOf(false) }
 
@@ -397,6 +404,18 @@ fun PlayerScreen(
         }
     }
 
+    LaunchedEffect(areControlsVisible, activeDrawerTab, isTv) {
+        if (!isTv) return@LaunchedEffect
+        if (activeDrawerTab == PlayerDrawerTab.NONE) {
+            if (areControlsVisible) {
+                delay(60L)
+                runCatching { playPauseFocusRequester.requestFocus() }
+            } else {
+                runCatching { playerSurfaceFocusRequester.requestFocus() }
+            }
+        }
+    }
+
     LaunchedEffect(brightnessHudRevision) {
         if (brightnessHudRevision > 0) {
             delay(1300L)
@@ -461,11 +480,12 @@ fun PlayerScreen(
         }
     }
 
-    // Back handling: close drawer -> exit fullscreen -> navigate back
+    // Back handling: close drawer -> hide TV controls (or exit mobile fullscreen) -> navigate back
     BackHandler {
         when {
             activeDrawerTab != PlayerDrawerTab.NONE -> activeDrawerTab = PlayerDrawerTab.NONE
-            isFullscreen -> isFullscreen = false
+            isTv && areControlsVisible -> areControlsVisible = false
+            !isTv && isFullscreen -> isFullscreen = false
             else -> onBackClick()
         }
     }
@@ -549,9 +569,9 @@ fun PlayerScreen(
         context.startActivity(Intent.createChooser(intent, "Share title"))
     }
 
-    val isTv = com.example.core.device.LocalIsTvDevice.current
     val tvKeyModifier = if (isTv) {
         Modifier
+            .focusRequester(playerSurfaceFocusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
             if (keyEvent.nativeKeyEvent.action != android.view.KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
@@ -956,8 +976,9 @@ fun PlayerScreen(
                     qualityLabel = activeSource?.quality ?: qualities.firstOrNull { it.isSelected }?.label ?: "Auto",
                     hasNextEpisode = nextEpisode != null && !isMovie,
                     sleepRemainingSec = sleepRemainingSec,
+                    playPauseFocusRequester = playPauseFocusRequester,
                     onBackClick = {
-                        if (isFullscreen) isFullscreen = false else onBackClick()
+                        if (!isTv && isFullscreen) isFullscreen = false else onBackClick()
                     },
                     onToggleLock = {
                         isControlsLocked = !isControlsLocked
@@ -1762,7 +1783,8 @@ private fun MovieBoxPlayerControlsOverlay(
     onOpenAudioSubs: () -> Unit,
     onOpenSpeed: () -> Unit,
     onOpenEpisodesDrawer: () -> Unit,
-    onOpenSleepTimer: () -> Unit
+    onOpenSleepTimer: () -> Unit,
+    playPauseFocusRequester: FocusRequester? = null
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -1968,6 +1990,7 @@ private fun MovieBoxPlayerControlsOverlay(
                             .size(42.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
+                            .tvFocusHighlight(shape = CircleShape)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Replay10,
@@ -1983,6 +2006,8 @@ private fun MovieBoxPlayerControlsOverlay(
                             .size(if (isFullscreen) 58.dp else 50.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.6f))
+                            .then(if (playPauseFocusRequester != null) Modifier.focusRequester(playPauseFocusRequester) else Modifier)
+                            .tvFocusHighlight(shape = CircleShape)
                             .testTag("player_play_pause_button")
                     ) {
                         Icon(
@@ -1999,6 +2024,7 @@ private fun MovieBoxPlayerControlsOverlay(
                             .size(42.dp)
                             .clip(CircleShape)
                             .background(Color.Black.copy(alpha = 0.45f))
+                            .tvFocusHighlight(shape = CircleShape)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Forward10,
@@ -2211,7 +2237,7 @@ private fun LandscapeBottomActionPill(
     Row(
         modifier = (if (tag != null) Modifier.testTag(tag) else Modifier)
             .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(shape = RoundedCornerShape(6.dp), onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -2232,7 +2258,7 @@ private fun WatchActionButton(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(shape = RoundedCornerShape(8.dp), onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)

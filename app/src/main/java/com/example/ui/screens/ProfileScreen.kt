@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.compose.runtime.LaunchedEffect
@@ -1135,7 +1137,7 @@ private fun ProfileMenuRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                .tvFocusableClickable(shape = RoundedCornerShape(8.dp), onClick = onClick)
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

@@ -1,5 +1,8 @@
 package com.example.feature.manga.presentation
 
+import com.example.core.device.LocalIsTvDevice
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -624,7 +627,7 @@ private fun MangaPosterCard(series: MangaSeries, onClick: () -> Unit) {
     Column(
         modifier = Modifier
             .width(124.dp)
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
@@ -683,12 +686,13 @@ private fun MangaGridScreen(
             onLoadMore()
         }
     }
+    val isTv = LocalIsTvDevice.current
     LazyVerticalGrid(
         state = gridState,
-        columns = GridCells.Adaptive(minSize = 116.dp),
-        contentPadding = PaddingValues(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        columns = GridCells.Adaptive(minSize = if (isTv) 156.dp else 116.dp),
+        contentPadding = PaddingValues(if (isTv) 24.dp else 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         items(items, key = { "${title}_${it.id}" }) { s ->

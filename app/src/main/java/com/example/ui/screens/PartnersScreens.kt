@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -232,7 +234,10 @@ fun PartnersScreen(
                 Icon(Icons.Default.Handshake, contentDescription = null, tint = palette.brandBright, modifier = Modifier.size(22.dp))
                 Text("Partnership & Sponsorship", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
             }
-            IconButton(onClick = { load(query) }) {
+            IconButton(
+                onClick = { load(query) },
+                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+            ) {
                 Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = TextSecondary)
             }
         }
@@ -290,7 +295,9 @@ fun PartnersScreen(
                     shape = RoundedCornerShape(10.dp),
                     color = if (isSelected) palette.brand else SurfaceVariantDark,
                     border = BorderStroke(1.dp, if (isSelected) palette.brand else palette.border),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                 ) {
                     Box(
                         modifier = Modifier.padding(vertical = 10.dp),
@@ -321,7 +328,8 @@ fun PartnersScreen(
                         Text(errorMessage ?: "Failed to load", color = TextSecondary, fontSize = 13.sp)
                         Button(
                             onClick = { load(query) },
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.brand)
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.brand),
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                         ) {
                             Text("Retry", color = Color.Black, fontWeight = FontWeight.Bold)
                         }

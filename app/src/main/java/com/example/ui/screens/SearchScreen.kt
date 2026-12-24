@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import com.example.ui.tv.tvFocusHighlight
 import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -234,7 +235,9 @@ fun SearchScreen(
                         } else if (query.isNotBlank()) {
                             IconButton(
                                 onClick = { viewModel.onQueryChange("") },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .tvFocusHighlight(shape = CircleShape)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Clear,
@@ -253,7 +256,7 @@ fun SearchScreen(
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .clickable { submitQuery(query) }
+                                    .tvFocusableClickable(shape = RoundedCornerShape(6.dp)) { submitQuery(query) }
                                     .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                         }
@@ -523,12 +526,13 @@ fun SearchScreen(
             val hasAnyResults = (showAnimeSection && rankedAnime.isNotEmpty()) || hasOriginalsMatches || hasMusicMatches || hasSportsMatches
 
             if (!hasAnyResults) {
+                val isTv = com.example.core.device.LocalIsTvDevice.current
                 if (isSearching || msSearching) {
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 90.dp, top = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        columns = if (isTv) GridCells.Adaptive(minSize = 160.dp) else GridCells.Fixed(3),
+                        contentPadding = PaddingValues(start = if (isTv) 28.dp else 12.dp, end = if (isTv) 28.dp else 12.dp, bottom = 90.dp, top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(6) {
@@ -546,11 +550,12 @@ fun SearchScreen(
                     )
                 }
             } else {
+                val isTv = com.example.core.device.LocalIsTvDevice.current
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(3),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = 90.dp, top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    columns = if (isTv) GridCells.Adaptive(minSize = 160.dp) else GridCells.Fixed(3),
+                    contentPadding = PaddingValues(start = if (isTv) 28.dp else 12.dp, end = if (isTv) 28.dp else 12.dp, bottom = 90.dp, top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 14.dp else 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 12.dp),
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("search_results_grid")
@@ -563,7 +568,7 @@ fun SearchScreen(
                                     Surface(
                                         color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenMusicSports() }
+                                        modifier = Modifier.fillMaxWidth().tvFocusableClickable { onOpenMusicSports() }
                                     ) {
                                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                             AsyncImage(model = t.artworkUrl, contentDescription = t.title, modifier = Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)))
@@ -587,7 +592,7 @@ fun SearchScreen(
                                     Surface(
                                         color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenMusicSports() }
+                                        modifier = Modifier.fillMaxWidth().tvFocusableClickable { onOpenMusicSports() }
                                     ) {
                                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                             Column(Modifier.weight(1f)) {
@@ -618,7 +623,7 @@ fun SearchScreen(
                                     Surface(
                                         color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenOriginalProduction(p.productionId) }
+                                        modifier = Modifier.fillMaxWidth().tvFocusableClickable { onOpenOriginalProduction(p.productionId) }
                                     ) {
                                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text("${p.displayTitle} (${p.primaryDubLanguage})", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -630,7 +635,7 @@ fun SearchScreen(
                                     Surface(
                                         color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenStudio(s.studioId) }
+                                        modifier = Modifier.fillMaxWidth().tvFocusableClickable { onOpenStudio(s.studioId) }
                                     ) {
                                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text(s.name, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -642,7 +647,7 @@ fun SearchScreen(
                                     Surface(
                                         color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenArtist(a.artistId) }
+                                        modifier = Modifier.fillMaxWidth().tvFocusableClickable { onOpenArtist(a.artistId) }
                                     ) {
                                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text(a.displayName, color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -654,7 +659,7 @@ fun SearchScreen(
                                     Surface(
                                         color = com.example.ui.theme.LocalAppThemePalette.current.surfaceBg,
                                         shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth().clickable { onOpenCharacter(c.characterId) }
+                                        modifier = Modifier.fillMaxWidth().tvFocusableClickable { onOpenCharacter(c.characterId) }
                                     ) {
                                         Row(Modifier.padding(10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                                             Text("${c.name} · ${c.productionTitle}", color = TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)

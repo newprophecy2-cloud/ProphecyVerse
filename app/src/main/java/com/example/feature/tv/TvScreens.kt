@@ -36,9 +36,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -76,7 +81,7 @@ fun TvCircularAvatarItem(
     Column(
         modifier = modifier
             .width(82.dp)
-            .clickable(onClick = onClick),
+            .tvFocusableClickable(shape = RoundedCornerShape(10.dp), onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Box(
@@ -451,10 +456,15 @@ fun TvPlayerScreen(
     var isPlaying by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var activeSourceIndex by remember { mutableIntStateOf(0) }
-    var isFullscreen by remember { mutableStateOf(false) }
+    val isTv = com.example.core.device.LocalIsTvDevice.current
+    var isFullscreen by remember(isTv) { mutableStateOf(isTv) }
     var controlsVisible by remember { mutableStateOf(true) }
     var resizeModeIndex by remember { mutableIntStateOf(0) }
     var showChannelSwitcher by remember { mutableStateOf(false) }
+
+    val tvPlayerFocusRequester = remember { FocusRequester() }
+    val tvPlayPauseFocusRequester = remember { FocusRequester() }
+    val tvSwitcherFocusRequester = remember { FocusRequester() }
 
     val resizeModes = remember {
         listOf(
@@ -465,11 +475,26 @@ fun TvPlayerScreen(
     }
     val currentResizeMode = resizeModes[resizeModeIndex % resizeModes.size]
 
-    BackHandler(enabled = showChannelSwitcher || isFullscreen) {
-        if (showChannelSwitcher) {
-            showChannelSwitcher = false
-        } else if (isFullscreen) {
-            isFullscreen = false
+    BackHandler(enabled = showChannelSwitcher || (isTv && controlsVisible) || (!isTv && isFullscreen)) {
+        when {
+            showChannelSwitcher -> showChannelSwitcher = false
+            isTv && controlsVisible -> controlsVisible = false
+            !isTv && isFullscreen -> isFullscreen = false
+        }
+    }
+
+    LaunchedEffect(controlsVisible, showChannelSwitcher, isTv) {
+        if (!isTv) return@LaunchedEffect
+        when {
+            showChannelSwitcher -> {
+                kotlinx.coroutines.delay(60L)
+                runCatching { tvSwitcherFocusRequester.requestFocus() }
+            }
+            controlsVisible -> {
+                kotlinx.coroutines.delay(60L)
+                runCatching { tvPlayPauseFocusRequester.requestFocus() }
+            }
+            else -> runCatching { tvPlayerFocusRequester.requestFocus() }
         }
     }
 
@@ -673,19 +698,30 @@ fun TvPlayerScreen(
                     }
                 )
                 .background(Color.Black)
+                .focusRequester(tvPlayerFocusRequester)
                 .focusable()
-                .onKeyEvent { keyEvent ->
-                    if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
                     when (keyEvent.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            if (!isInPipMode && !controlsVisible) {
+                            if (!isInPipMode && !controlsVisible && !showChannelSwitcher) {
                                 controlsVisible = true
                                 true
                             } else {
                                 false
                             }
                         }
-                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (!isInPipMode && !controlsVisible && !showChannelSwitcher) {
+                                controlsVisible = true
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY,
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
                             exoPlayer.playWhenReady = !exoPlayer.playWhenReady
                             controlsVisible = true
                             true
@@ -693,6 +729,19 @@ fun TvPlayerScreen(
                         KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_GUIDE -> {
                             showChannelSwitcher = !showChannelSwitcher
                             true
+                        }
+                        KeyEvent.KEYCODE_BACK -> {
+                            when {
+                                showChannelSwitcher -> {
+                                    showChannelSwitcher = false
+                                    true
+                                }
+                                controlsVisible -> {
+                                    controlsVisible = false
+                                    true
+                                }
+                                else -> false
+                            }
                         }
                         else -> false
                     }
@@ -845,8 +894,9 @@ fun TvPlayerScreen(
                         ) {
                             IconButton(
                                 onClick = {
-                                    if (isFullscreen) isFullscreen = false else onBack()
-                                }
+                                    if (!isTv && isFullscreen) isFullscreen = false else onBack()
+                                },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
                             }
@@ -862,7 +912,7 @@ fun TvPlayerScreen(
                                 Text(
                                     text = channel?.name ?: "Live TV",
                                     color = Color.White,
-                                    fontSize = 14.sp,
+                                    fontSize = if (isTv) 16.sp else 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -870,14 +920,17 @@ fun TvPlayerScreen(
                                 Text(
                                     text = "${channel?.category ?: "Live"} · ${channel?.country ?: ""}",
                                     color = Color(0xFFD1D5DB),
-                                    fontSize = 11.sp,
+                                    fontSize = if (isTv) 13.sp else 11.sp,
                                     maxLines = 1
                                 )
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (suggestedChannels.isNotEmpty() || (channel?.sources?.size ?: 0) > 1) {
-                                IconButton(onClick = { showChannelSwitcher = !showChannelSwitcher }) {
+                                IconButton(
+                                    onClick = { showChannelSwitcher = !showChannelSwitcher },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
                                     Icon(
                                         Icons.Default.LiveTv,
                                         contentDescription = "Channels & Sources",
@@ -885,7 +938,10 @@ fun TvPlayerScreen(
                                     )
                                 }
                             }
-                            IconButton(onClick = { resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size }) {
+                            IconButton(
+                                onClick = { resizeModeIndex = (resizeModeIndex + 1) % resizeModes.size },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                            ) {
                                 Icon(
                                     Icons.Default.AspectRatio,
                                     contentDescription = "Aspect Ratio",
@@ -893,7 +949,10 @@ fun TvPlayerScreen(
                                 )
                             }
                             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                IconButton(onClick = onEnterPip) {
+                                IconButton(
+                                    onClick = onEnterPip,
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
                                     Icon(
                                         Icons.Default.PictureInPictureAlt,
                                         contentDescription = "Picture-in-Picture",
@@ -901,12 +960,17 @@ fun TvPlayerScreen(
                                     )
                                 }
                             }
-                            IconButton(onClick = { isFullscreen = !isFullscreen }) {
-                                Icon(
-                                    if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                    contentDescription = "Fullscreen",
-                                    tint = Color.White
-                                )
+                            if (!isTv) {
+                                IconButton(
+                                    onClick = { isFullscreen = !isFullscreen },
+                                    modifier = Modifier.tvFocusHighlight(shape = CircleShape)
+                                ) {
+                                    Icon(
+                                        if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                                        contentDescription = "Fullscreen",
+                                        tint = Color.White
+                                    )
+                                }
                             }
                         }
                     }
@@ -919,8 +983,10 @@ fun TvPlayerScreen(
                             },
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(56.dp)
+                                .size(if (isTv) 68.dp else 56.dp)
                                 .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                                .focusRequester(tvPlayPauseFocusRequester)
+                                .tvFocusHighlight(shape = CircleShape)
                         ) {
                             Icon(
                                 if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -968,6 +1034,7 @@ fun TvPlayerScreen(
                         .fillMaxHeight()
                         .widthIn(min = 240.dp, max = 320.dp)
                         .padding(vertical = 8.dp)
+                        .focusRequester(tvSwitcherFocusRequester)
                 ) {
                     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                         Row(
@@ -976,7 +1043,10 @@ fun TvPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("TV Channels", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                            IconButton(onClick = { showChannelSwitcher = false }, modifier = Modifier.size(28.dp)) {
+                            IconButton(
+                                onClick = { showChannelSwitcher = false },
+                                modifier = Modifier.size(28.dp).tvFocusHighlight(shape = CircleShape)
+                            ) {
                                 Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                             }
                         }
@@ -988,21 +1058,26 @@ fun TvPlayerScreen(
                                     FilterChip(
                                         selected = idx == activeSourceIndex,
                                         onClick = { activeSourceIndex = idx },
-                                        label = { Text("Src ${idx + 1}") }
+                                        label = { Text("Src ${idx + 1}") },
+                                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp))
                                     )
                                 }
                             }
                         }
                         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(suggestedChannels, key = { "ov_${it.id}" }) { sug ->
+                                val isCurrentChannel = sug.id == activeChannelId
                                 Surface(
                                     onClick = {
                                         activeChannelId = sug.id
                                         showChannelSwitcher = false
                                     },
                                     shape = RoundedCornerShape(8.dp),
-                                    color = TvCardBg,
-                                    modifier = Modifier.fillMaxWidth()
+                                    color = if (isCurrentChannel) TvAccent.copy(alpha = 0.22f) else TvCardBg,
+                                    border = if (isCurrentChannel) BorderStroke(1.dp, TvAccent) else null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp))
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(8.dp),

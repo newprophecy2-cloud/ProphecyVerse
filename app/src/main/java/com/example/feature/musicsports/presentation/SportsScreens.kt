@@ -1,5 +1,7 @@
 package com.example.feature.musicsports.presentation
 
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -656,7 +658,7 @@ private fun SpotifyLiveMatchCard(match: SportsMatch, onWatchClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 6.dp)
-            .clickable(onClick = onWatchClick)
+            .tvFocusableClickable(onClick = onWatchClick)
     ) {
         Column {
             // 16:9 Live Card Banner
@@ -799,7 +801,7 @@ private fun UpcomingCountdownMatchCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -900,7 +902,7 @@ private fun SportsMatchCard(match: SportsMatch, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -975,7 +977,7 @@ private fun SportsTeamRow(team: SportsTeam, isFav: Boolean, onClick: () -> Unit,
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

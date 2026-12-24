@@ -58,6 +58,7 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.core.device.LocalIsTvDevice
+import com.example.ui.tv.tvFocusHighlight
 
 @Composable
 fun BilingualNoticeDialog(
@@ -274,7 +275,11 @@ private fun PublishedNoticeCard(notice: PublishedNotice, onAction: (String) -> U
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
                     onClick = { onAction(notice.actionUrl) },
-                    modifier = Modifier.fillMaxWidth().height(44.dp).testTag("notice_action_${notice.id}"),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                        .testTag("notice_action_${notice.id}"),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo)
                 ) {

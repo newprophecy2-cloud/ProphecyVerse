@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.tv.TvSidePanelDialog
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import android.text.format.Formatter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -343,12 +346,8 @@ fun DownloadManagementBottomSheet(
         mutableStateOf(nonCompleted)
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = SurfaceDark,
-        modifier = Modifier.testTag("download_management_sheet")
-    ) {
+    val isTv = com.example.core.device.LocalIsTvDevice.current
+    val sheetContent: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -555,6 +554,20 @@ fun DownloadManagementBottomSheet(
                     )
                 }
             }
+        }
+    }
+    if (isTv) {
+        TvSidePanelDialog(onDismiss = onDismiss) {
+            sheetContent()
+        }
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = SurfaceDark,
+            modifier = Modifier.testTag("download_management_sheet")
+        ) {
+            sheetContent()
         }
     }
 }

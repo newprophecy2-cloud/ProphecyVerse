@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -461,8 +463,19 @@ fun SettingsToggleRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val isTv = com.example.core.device.LocalIsTvDevice.current
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isTv) {
+                    Modifier.tvFocusableClickable(shape = RoundedCornerShape(10.dp)) {
+                        onCheckedChange(!checked)
+                    }
+                } else {
+                    Modifier
+                }
+            ),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         border = BorderStroke(1.dp, MovieBoxBorder)

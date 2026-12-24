@@ -1,5 +1,7 @@
 package com.example.feature.musicsports.presentation
 
+import com.example.ui.tv.tvFocusHighlight
+import com.example.ui.tv.tvFocusableClickable
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -743,7 +745,7 @@ private fun MusicSquareCard(
     Column(
         modifier = Modifier
             .width(126.dp)
-            .clickable(onClick = onClick)
+            .tvFocusableClickable(onClick = onClick)
     ) {
         Box {
             AsyncImage(
@@ -842,7 +844,7 @@ fun MusicTrackRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = playable, onClick = onPlay)
+            .tvFocusableClickable(enabled = playable, onClick = onPlay)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
