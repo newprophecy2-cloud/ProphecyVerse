@@ -132,7 +132,7 @@ fun MangaReaderScreen(
                                 }
                                 android.view.KeyEvent.KEYCODE_DPAD_LEFT -> {
                                     if (!showControls && prevChapter != null) {
-                                        onOpenChapter(prevChapter)
+                                        onSelectChapter(prevChapter)
                                         true
                                     } else {
                                         false
@@ -140,7 +140,7 @@ fun MangaReaderScreen(
                                 }
                                 android.view.KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                     if (!showControls && nextChapter != null) {
-                                        onOpenChapter(nextChapter)
+                                        onSelectChapter(nextChapter)
                                         true
                                     } else {
                                         false

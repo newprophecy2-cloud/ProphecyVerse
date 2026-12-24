@@ -237,7 +237,7 @@ fun SearchScreen(
                                 onClick = { viewModel.onQueryChange("") },
                                 modifier = Modifier
                                     .size(28.dp)
-                                    .tvFocusHighlight(shape = CircleShape)
+                                    .tvFocusHighlight(shape = RoundedCornerShape(14.dp))
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Clear,
