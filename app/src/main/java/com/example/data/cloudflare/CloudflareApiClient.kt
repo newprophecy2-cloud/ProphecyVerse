@@ -1,6 +1,8 @@
 package com.example.data.cloudflare
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -35,10 +37,38 @@ object CloudflareApiClient {
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .dns(com.example.data.remote.NetworkModule.ipv4FirstDns)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    fun hasInternetCapability(context: Context): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching true
+            val net = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(net) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+
+    suspend fun getPublic(path: String, context: Context? = null): JSONObject = withContext(Dispatchers.IO) {
+        if (context != null && !hasInternetCapability(context)) {
+            return@withContext JSONObject().apply {
+                put("ok", false)
+                put("offline", true)
+                put("error", "No internet connection")
+            }
+        }
+        val req = Request.Builder()
+            .url("$BASE_URL$path")
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        executeJson(req)
+    }
 
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val JPEG_MEDIA = "image/jpeg".toMediaType()
@@ -255,7 +285,7 @@ object CloudflareApiClient {
 
         for (targetUrl in candidateUrls) {
             val targetReq = if (targetUrl == req.url.toString()) req else req.newBuilder().url(targetUrl).build()
-            val maxAttempts = if (isIdempotentGet) 2 else 1
+            val maxAttempts = if (isIdempotentGet) 3 else 1
 
             for (attempt in 0 until maxAttempts) {
                 try {
@@ -270,12 +300,13 @@ object CloudflareApiClient {
                             }
                             val safeErr = UserFacingErrorMapper.mapHttpError(resp.code, obj.optString("error"))
                             obj.put("error", safeErr)
-                            if (isIdempotentGet && resp.code in 500..599) {
+                            if (isIdempotentGet && (resp.code in 500..599 || resp.code == 429)) {
                                 if (attempt < maxAttempts - 1) {
-                                    Thread.sleep((250L * (1 shl attempt)))
+                                    val backoffMs = (350L * (1 shl attempt)).coerceAtMost(2_000L)
+                                    runCatching { Thread.sleep(backoffMs) }
                                     return@use
                                 }
-                                // Try fallback host on 5xx
+                                // Try fallback host on 5xx/429
                                 break
                             }
                         }
@@ -284,7 +315,8 @@ object CloudflareApiClient {
                 } catch (e: Throwable) {
                     lastError = e
                     if (isIdempotentGet && attempt < maxAttempts - 1) {
-                        runCatching { Thread.sleep((250L * (1 shl attempt))) }
+                        val backoffMs = (350L * (1 shl attempt)).coerceAtMost(2_000L)
+                        runCatching { Thread.sleep(backoffMs) }
                         continue
                     }
                 }

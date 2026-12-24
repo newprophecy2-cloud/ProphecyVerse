@@ -785,12 +785,15 @@ fun ProfileScreen(
                         subtitle = "Chat on Telegram Bot or report a bug",
                         onClick = onNavigateToSupport
                     )
-                    ProfileMenuRow(
-                        icon = Icons.Default.Person,
-                        title = "Are You Need Redeem Code?",
-                        subtitle = "Explore official partners to get redeem codes",
-                        onClick = onNavigateToPartners
-                    )
+                    val collabState by com.example.data.collab.PartnersCollabRepository.collabConfig.collectAsState()
+                    if (collabState.isAuthorized && collabState.partnersSectionEnabled) {
+                        ProfileMenuRow(
+                            icon = Icons.Default.Person,
+                            title = "Are You Need Redeem Code?",
+                            subtitle = "Explore official partners to get redeem codes",
+                            onClick = onNavigateToPartners
+                        )
+                    }
                     ProfileMenuRow(
                         icon = Icons.Default.Devices,
                         title = "Login & Devices",

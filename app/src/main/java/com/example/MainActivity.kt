@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
         }
 
         lifecycleScope.launch {
+            com.example.data.collab.PartnersCollabRepository.initFromCache(applicationContext)
             com.example.data.d1.D1CachePolicy.refreshFromServer(applicationContext)
             com.example.data.notice.FcmTokenManager.syncCurrentToken(applicationContext)
             NoticeManager.getInstance(applicationContext).checkAndPrepareNotice(forceShow = false)
@@ -984,10 +985,11 @@ fun MainAppNav(
         val collabState by com.example.data.collab.PartnersCollabRepository.collabConfig.collectAsState()
         var showCollabPopup by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) {
-            com.example.data.collab.PartnersCollabRepository.refreshCollabConfig()
+            com.example.data.collab.PartnersCollabRepository.initFromCache(context.applicationContext)
+            com.example.data.collab.PartnersCollabRepository.refreshCollabConfig(context.applicationContext)
         }
-        LaunchedEffect(collabState.popup.updatedAtMs, collabState.popup.isEnabled, isInPipMode, isPlayerOrDetail) {
-            if (!isInPipMode && !isPlayerOrDetail &&
+        LaunchedEffect(collabState.isAuthorized, collabState.popup.updatedAtMs, collabState.popup.isEnabled, isInPipMode, isPlayerOrDetail) {
+            if (collabState.isAuthorized && !isInPipMode && !isPlayerOrDetail &&
                 com.example.data.collab.PartnersCollabRepository.shouldShowPopup(context, collabState.popup)
             ) {
                 showCollabPopup = true
@@ -995,7 +997,7 @@ fun MainAppNav(
             }
         }
 
-        if (showCollabPopup && !isInPipMode && !isPlayerOrDetail) {
+        if (showCollabPopup && collabState.isAuthorized && !isInPipMode && !isPlayerOrDetail) {
             com.example.ui.components.CollabPopupDialog(
                 popup = collabState.popup,
                 onDismiss = { showCollabPopup = false }
@@ -1017,15 +1019,18 @@ fun BottomNavBar(
     navController: NavHostController,
     currentRoute: String?
 ) {
-    val items = listOf(
-        NavigationItem(Screen.Home.route, "Home", Icons.Default.Explore),
-        NavigationItem(Screen.Originals.route, "Originals", Icons.Default.Movie),
-        NavigationItem(Screen.MusicSports.route, "Music & Sports", Icons.Default.MusicNote),
-        NavigationItem(Screen.Partners.route, "Partners", Icons.Default.Handshake),
-        NavigationItem(Screen.Downloads.route, "Downloads", Icons.Default.Download),
-        NavigationItem(Screen.History.route, "History", Icons.Default.History),
-        NavigationItem(Screen.Profile.route, "Me", Icons.Default.Person)
-    )
+    val collabState by com.example.data.collab.PartnersCollabRepository.collabConfig.collectAsState()
+    val items = buildList {
+        add(NavigationItem(Screen.Home.route, "Home", Icons.Default.Explore))
+        add(NavigationItem(Screen.Originals.route, "Originals", Icons.Default.Movie))
+        add(NavigationItem(Screen.MusicSports.route, "Music & Sports", Icons.Default.MusicNote))
+        if (collabState.isAuthorized && collabState.partnersSectionEnabled) {
+            add(NavigationItem(Screen.Partners.route, "Partners", Icons.Default.Handshake))
+        }
+        add(NavigationItem(Screen.Downloads.route, "Downloads", Icons.Default.Download))
+        add(NavigationItem(Screen.History.route, "History", Icons.Default.History))
+        add(NavigationItem(Screen.Profile.route, "Me", Icons.Default.Person))
+    }
 
     val palette = com.example.ui.theme.LocalAppThemePalette.current
     Column(

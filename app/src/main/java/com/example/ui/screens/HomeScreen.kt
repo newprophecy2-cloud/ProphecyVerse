@@ -887,7 +887,7 @@ fun HeroCarouselBanner(
         mutableStateOf(false)
     }
 
-    val slides: List<HeroCarouselItem> = remember(items, heroAds, adsAllowed, unityBannerFailed, heroCollab) {
+    val slides: List<HeroCarouselItem> = remember(items, heroAds, adsAllowed, unityBannerFailed, collabState) {
         val adPool = mutableListOf<HeroCarouselItem>()
         if (adsAllowed) {
             heroAds.slides.forEach { adPool.add(HeroCarouselItem.CustomAd(it)) }
@@ -918,18 +918,22 @@ fun HeroCarouselBanner(
             }
         }
 
-        val activeCovers = heroCollab.covers.map { HeroCarouselItem.CollabCover(it) }
-        when (heroCollab.mode) {
-            com.example.data.collab.HeroCollabMode.NORMAL -> baseSlides
-            com.example.data.collab.HeroCollabMode.NORMAL_PLUS_SINGLE -> {
-                val single = activeCovers.take(1)
-                if (single.isEmpty()) baseSlides else single + baseSlides
-            }
-            com.example.data.collab.HeroCollabMode.NORMAL_PLUS_MULTI -> {
-                if (activeCovers.isEmpty()) baseSlides else activeCovers + baseSlides
-            }
-            com.example.data.collab.HeroCollabMode.COLLAB_ONLY -> {
-                if (activeCovers.isNotEmpty()) activeCovers else baseSlides
+        if (!collabState.isAuthorized) {
+            baseSlides
+        } else {
+            val activeCovers = heroCollab.covers.map { HeroCarouselItem.CollabCover(it) }
+            when (heroCollab.mode) {
+                com.example.data.collab.HeroCollabMode.NORMAL -> baseSlides
+                com.example.data.collab.HeroCollabMode.NORMAL_PLUS_SINGLE -> {
+                    val single = activeCovers.take(1)
+                    if (single.isEmpty()) baseSlides else single + baseSlides
+                }
+                com.example.data.collab.HeroCollabMode.NORMAL_PLUS_MULTI -> {
+                    if (activeCovers.isEmpty()) baseSlides else activeCovers + baseSlides
+                }
+                com.example.data.collab.HeroCollabMode.COLLAB_ONLY -> {
+                    if (activeCovers.isNotEmpty()) activeCovers else baseSlides
+                }
             }
         }
     }

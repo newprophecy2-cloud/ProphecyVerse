@@ -120,6 +120,8 @@ data class CollabPopupConfig(
 
 data class CollabConfigState(
     val version: Long = 0L,
+    val partnersSectionEnabled: Boolean = false,
+    val isAuthorized: Boolean = false,
     val hero: HeroCollabConfig = HeroCollabConfig(),
     val popup: CollabPopupConfig = CollabPopupConfig()
 )
@@ -128,12 +130,33 @@ object PartnersCollabRepository {
     private const val PREFS_NAME = "pv_collab_popup_prefs"
     private const val KEY_LAST_SHOWN_AT_MS = "last_shown_at_ms"
     private const val KEY_LAST_SHOWN_VERSION = "last_shown_version"
+    private const val KEY_CACHED_COLLAB_JSON = "cached_collab_config_json"
 
     private val _collabConfig = MutableStateFlow(CollabConfigState())
     val collabConfig: StateFlow<CollabConfigState> = _collabConfig.asStateFlow()
 
     @Volatile
     private var shownInCurrentSessionVersion: Long = -1L
+
+    @Volatile
+    private var cacheInitialized = false
+
+    fun initFromCache(context: Context) {
+        if (cacheInitialized) return
+        cacheInitialized = true
+        runCatching {
+            val raw = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_CACHED_COLLAB_JSON, null)
+                ?.trim()
+                .orEmpty()
+            if (raw.isNotBlank()) {
+                val parsed = parseCollabConfigJson(JSONObject(raw))
+                if (parsed != null && !_collabConfig.value.isAuthorized) {
+                    _collabConfig.value = parsed
+                }
+            }
+        }
+    }
 
     fun isValidExternalUrl(raw: String?): Boolean {
         val s = raw?.trim().orEmpty()
@@ -153,130 +176,143 @@ object PartnersCollabRepository {
         }.getOrDefault(false)
     }
 
-    suspend fun fetchPartners(query: String = ""): Result<List<PartnerProfile>> = withContext(Dispatchers.IO) {
+    suspend fun fetchPartners(query: String = "", context: Context? = null): Result<List<PartnerProfile>> = withContext(Dispatchers.IO) {
         runCatching {
             val qPart = if (query.isNotBlank()) "?q=${Uri.encode(query.trim())}" else ""
-            val req = Request.Builder()
-                .url("${CloudflareApiClient.BASE_URL}/v1/partners$qPart")
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-            CloudflareApiClient.httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) error("HTTP ${res.statusCodeCompat()}")
-                val root = JSONObject(res.body?.string().orEmpty())
-                val arr = root.optJSONObject("data")?.optJSONArray("items") ?: JSONArray()
-                (0 until arr.length()).mapNotNull { parsePartner(arr.optJSONObject(it)) }
+            val root = CloudflareApiClient.getPublic("/v1/partners$qPart", context)
+            if (!root.optBoolean("ok", false)) {
+                val msg = root.optString("error").ifBlank {
+                    val code = root.optInt("_httpCode", 0)
+                    if (code > 0) "HTTP $code" else "Unable to load partners"
+                }
+                error(msg)
             }
+            val arr = root.optJSONObject("data")?.optJSONArray("items") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { parsePartner(arr.optJSONObject(it)) }
         }
     }
 
-    suspend fun fetchPartnerProfile(idOrSlug: String): Result<PartnerProfile> = withContext(Dispatchers.IO) {
+    suspend fun fetchPartnerProfile(idOrSlug: String, context: Context? = null): Result<PartnerProfile> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
-                .url("${CloudflareApiClient.BASE_URL}/v1/partners/${Uri.encode(idOrSlug)}")
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-            CloudflareApiClient.httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) error("HTTP ${res.code}")
-                val root = JSONObject(res.body?.string().orEmpty())
-                val obj = root.optJSONObject("data")?.optJSONObject("partner")
-                    ?: error("Partner not found")
-                parsePartner(obj) ?: error("Invalid partner response")
+            val root = CloudflareApiClient.getPublic("/v1/partners/${Uri.encode(idOrSlug)}", context)
+            if (!root.optBoolean("ok", false)) {
+                val msg = root.optString("error").ifBlank {
+                    val code = root.optInt("_httpCode", 0)
+                    if (code > 0) "HTTP $code" else "Partner not found"
+                }
+                error(msg)
             }
+            val obj = root.optJSONObject("data")?.optJSONObject("partner")
+                ?: error("Partner not found")
+            parsePartner(obj) ?: error("Invalid partner response")
         }
     }
 
-    suspend fun refreshCollabConfig(): Result<CollabConfigState> = withContext(Dispatchers.IO) {
+    internal fun parseCollabConfigJson(root: JSONObject): CollabConfigState? {
+        if (!root.optBoolean("ok", false)) return null
+        val d = root.optJSONObject("data") ?: return null
+        val heroObj = d.optJSONObject("hero") ?: return null
+        val coversArr = heroObj.optJSONArray("covers") ?: JSONArray()
+        val covers = (0 until coversArr.length()).mapNotNull { idx ->
+            val c = coversArr.optJSONObject(idx) ?: return@mapNotNull null
+            val img = c.optString("imageUrl").trim()
+            if (!isValidExternalUrl(img)) return@mapNotNull null
+            HeroCollabCover(
+                id = c.optString("id"),
+                title = c.optString("title"),
+                imageUrl = img,
+                destinationUrl = c.optString("destinationUrl").trim(),
+                fitMode = c.optString("fitMode", "cover"),
+                displayOrder = c.optInt("displayOrder", idx)
+            )
+        }.sortedBy { it.displayOrder }
+
+        val hero = HeroCollabConfig(
+            mode = HeroCollabMode.fromRaw(heroObj.optString("mode")),
+            normalBannerEnabled = heroObj.optBoolean("normalBannerEnabled", true),
+            normalBannerUrl = heroObj.optString("normalBannerUrl").trim(),
+            normalBannerLink = heroObj.optString("normalBannerLink").trim(),
+            covers = covers,
+            updatedAtMs = heroObj.optLong("updatedAtMs", 0L)
+        )
+
+        val popObj = d.optJSONObject("popup") ?: JSONObject()
+        val btnsArr = popObj.optJSONArray("buttons") ?: JSONArray()
+        val buttons = (0 until btnsArr.length()).mapNotNull { idx ->
+            val b = btnsArr.optJSONObject(idx) ?: return@mapNotNull null
+            val label = b.optString("label").trim()
+            val url = b.optString("url").trim()
+            if (label.isBlank() || !isValidExternalUrl(url)) return@mapNotNull null
+            CollabPopupButton(
+                id = b.optString("id"),
+                label = label,
+                url = url,
+                icon = b.optString("icon"),
+                textColor = b.optString("textColor", "#FFFFFF"),
+                bgColor = b.optString("bgColor", "#F59E0B"),
+                size = b.optString("size", "medium"),
+                position = b.optString("position", "below_image"),
+                displayOrder = b.optInt("displayOrder", idx)
+            )
+        }.sortedBy { it.displayOrder }
+
+        val popup = CollabPopupConfig(
+            imageUrl = normalizeMediaUrl(popObj.optString("imageUrl")),
+            imageClickUrl = popObj.optString("imageClickUrl").trim(),
+            headline = popObj.optString("headline").trim(),
+            subtitle = popObj.optString("subtitle").trim(),
+            sizePreset = popObj.optString("sizePreset", "large"),
+            customWidth = popObj.optInt("customWidth", 380),
+            customHeight = popObj.optInt("customHeight", 540),
+            mobileWidth = popObj.optInt("mobileWidth", 360),
+            mobileHeight = popObj.optInt("mobileHeight", 540),
+            desktopWidth = popObj.optInt("desktopWidth", 520),
+            desktopHeight = popObj.optInt("desktopHeight", 620),
+            maxWidth = popObj.optInt("maxWidth", 600),
+            maxHeight = popObj.optInt("maxHeight", 620),
+            responsiveScaling = popObj.optBoolean("responsiveScaling", true),
+            lockAspectRatio = popObj.optBoolean("lockAspectRatio", true),
+            fitMode = popObj.optString("fitMode", "contain"),
+            borderRadius = popObj.optInt("borderRadius", 20),
+            position = popObj.optString("position", "center"),
+            frequency = popObj.optString("frequency", "once_per_session"),
+            customFrequencyHours = popObj.optInt("customFrequencyHours", 24),
+            isEnabled = popObj.optBoolean("isEnabled", false),
+            updatedAtMs = popObj.optLong("updatedAtMs", 0L),
+            buttons = buttons
+        )
+
+        val partnersEnabled = if (d.has("partnersSectionEnabled")) {
+            d.optBoolean("partnersSectionEnabled", true)
+        } else {
+            true
+        }
+
+        return CollabConfigState(
+            version = d.optLong("version", 0L),
+            partnersSectionEnabled = partnersEnabled,
+            isAuthorized = true,
+            hero = hero,
+            popup = popup
+        )
+    }
+
+    suspend fun refreshCollabConfig(context: Context? = null): Result<CollabConfigState> = withContext(Dispatchers.IO) {
+        if (context != null) initFromCache(context)
         runCatching {
-            val req = Request.Builder()
-                .url("${CloudflareApiClient.BASE_URL}/v1/collab/config")
-                .header("Cache-Control", "no-cache")
-                .get()
-                .build()
-            CloudflareApiClient.httpClient.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) error("HTTP ${res.code}")
-                val root = JSONObject(res.body?.string().orEmpty())
-                val d = root.optJSONObject("data") ?: JSONObject()
-                val heroObj = d.optJSONObject("hero") ?: JSONObject()
-                val coversArr = heroObj.optJSONArray("covers") ?: JSONArray()
-                val covers = (0 until coversArr.length()).mapNotNull { idx ->
-                    val c = coversArr.optJSONObject(idx) ?: return@mapNotNull null
-                    val img = c.optString("imageUrl").trim()
-                    if (!isValidExternalUrl(img)) return@mapNotNull null
-                    HeroCollabCover(
-                        id = c.optString("id"),
-                        title = c.optString("title"),
-                        imageUrl = img,
-                        destinationUrl = c.optString("destinationUrl").trim(),
-                        fitMode = c.optString("fitMode", "cover"),
-                        displayOrder = c.optInt("displayOrder", idx)
-                    )
-                }.sortedBy { it.displayOrder }
-
-                val hero = HeroCollabConfig(
-                    mode = HeroCollabMode.fromRaw(heroObj.optString("mode")),
-                    normalBannerEnabled = heroObj.optBoolean("normalBannerEnabled", true),
-                    normalBannerUrl = heroObj.optString("normalBannerUrl").trim(),
-                    normalBannerLink = heroObj.optString("normalBannerLink").trim(),
-                    covers = covers,
-                    updatedAtMs = heroObj.optLong("updatedAtMs", 0L)
-                )
-
-                val popObj = d.optJSONObject("popup") ?: JSONObject()
-                val btnsArr = popObj.optJSONArray("buttons") ?: JSONArray()
-                val buttons = (0 until btnsArr.length()).mapNotNull { idx ->
-                    val b = btnsArr.optJSONObject(idx) ?: return@mapNotNull null
-                    val label = b.optString("label").trim()
-                    val url = b.optString("url").trim()
-                    if (label.isBlank() || !isValidExternalUrl(url)) return@mapNotNull null
-                    CollabPopupButton(
-                        id = b.optString("id"),
-                        label = label,
-                        url = url,
-                        icon = b.optString("icon"),
-                        textColor = b.optString("textColor", "#FFFFFF"),
-                        bgColor = b.optString("bgColor", "#F59E0B"),
-                        size = b.optString("size", "medium"),
-                        position = b.optString("position", "below_image"),
-                        displayOrder = b.optInt("displayOrder", idx)
-                    )
-                }.sortedBy { it.displayOrder }
-
-                val popup = CollabPopupConfig(
-                    imageUrl = normalizeMediaUrl(popObj.optString("imageUrl")),
-                    imageClickUrl = popObj.optString("imageClickUrl").trim(),
-                    headline = popObj.optString("headline").trim(),
-                    subtitle = popObj.optString("subtitle").trim(),
-                    sizePreset = popObj.optString("sizePreset", "large"),
-                    customWidth = popObj.optInt("customWidth", 380),
-                    customHeight = popObj.optInt("customHeight", 540),
-                    mobileWidth = popObj.optInt("mobileWidth", 360),
-                    mobileHeight = popObj.optInt("mobileHeight", 540),
-                    desktopWidth = popObj.optInt("desktopWidth", 520),
-                    desktopHeight = popObj.optInt("desktopHeight", 620),
-                    maxWidth = popObj.optInt("maxWidth", 600),
-                    maxHeight = popObj.optInt("maxHeight", 620),
-                    responsiveScaling = popObj.optBoolean("responsiveScaling", true),
-                    lockAspectRatio = popObj.optBoolean("lockAspectRatio", true),
-                    fitMode = popObj.optString("fitMode", "contain"),
-                    borderRadius = popObj.optInt("borderRadius", 20),
-                    position = popObj.optString("position", "center"),
-                    frequency = popObj.optString("frequency", "once_per_session"),
-                    customFrequencyHours = popObj.optInt("customFrequencyHours", 24),
-                    isEnabled = popObj.optBoolean("isEnabled", false),
-                    updatedAtMs = popObj.optLong("updatedAtMs", 0L),
-                    buttons = buttons
-                )
-
-                val state = CollabConfigState(
-                    version = d.optLong("version", 0L),
-                    hero = hero,
-                    popup = popup
-                )
-                _collabConfig.value = state
-                state
+            val root = CloudflareApiClient.getPublic("/v1/collab/config", context)
+            val parsed = parseCollabConfigJson(root)
+                ?: error(root.optString("error").ifBlank { "Invalid collaboration configuration response" })
+            _collabConfig.value = parsed
+            if (context != null) {
+                runCatching {
+                    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putString(KEY_CACHED_COLLAB_JSON, root.toString())
+                        .apply()
+                }
             }
+            parsed
         }
     }
 

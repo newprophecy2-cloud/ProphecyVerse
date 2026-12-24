@@ -109,13 +109,37 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshJob: Job? = null
     private var refreshSequence: Long = 0L
 
+    private var lastReconnectRefreshMs: Long = 0L
+
     private val connectivityManager = application.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            com.example.data.remote.NetworkModule.evictStaleConnections()
-            if (_allTabsFailed.value || _failedTabErrors.value.isNotEmpty()) {
-                refreshHome(force = false)
+            handleConnectivityRestored()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: android.net.NetworkCapabilities) {
+            if (networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                networkCapabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ) {
+                handleConnectivityRestored()
             }
+        }
+    }
+
+    private fun handleConnectivityRestored() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastReconnectRefreshMs < 2_500L) return
+        lastReconnectRefreshMs = now
+        com.example.data.remote.NetworkModule.evictStaleConnections()
+        if (_allTabsFailed.value || _failedTabErrors.value.isNotEmpty() || _trending.value.isEmpty()) {
+            refreshHome(force = false)
+        }
+        viewModelScope.launch {
+            val ctx = getApplication<Application>().applicationContext
+            runCatching { com.example.data.collab.PartnersCollabRepository.refreshCollabConfig(ctx) }
+            runCatching { com.example.data.d1.D1CachePolicy.refreshFromServer(ctx) }
+            runCatching { com.example.data.notice.NoticeManager.getInstance(ctx).checkAndPrepareNotice(forceShow = false) }
+            runCatching { com.example.data.membership.MembershipRepository.getInstance(ctx).refreshAll() }
         }
     }
 
@@ -134,6 +158,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (_allTabsFailed.value || _trending.value.isEmpty()) {
             refreshHome(force = false)
         }
+    }
+
+    private fun hasAnyCachedHomeContent(): Boolean {
+        return _trending.value.isNotEmpty() ||
+            _seasonal.value.isNotEmpty() ||
+            _popular.value.isNotEmpty() ||
+            _movies.value.isNotEmpty() ||
+            _webSeries.value.isNotEmpty() ||
+            _kdramas.value.isNotEmpty() ||
+            _animes.value.isNotEmpty()
     }
 
     fun refreshHome(force: Boolean = true) {
@@ -158,13 +192,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _allTabsEmpty.value = tabs.allEmptySuccess
 
                 if (tabs.allFailed) {
-                    _trending.value = emptyList()
-                    _seasonal.value = emptyList()
-                    _popular.value = emptyList()
-                    _movies.value = emptyList()
-                    _webSeries.value = emptyList()
-                    _kdramas.value = emptyList()
-                    _animes.value = emptyList()
+                    if (!hasAnyCachedHomeContent()) {
+                        val cachedEntries = runCatching { repository.getHomeCachedEntries() }.getOrDefault(emptyList())
+                        if (cachedEntries.isNotEmpty()) {
+                            _trending.value = cachedEntries.filter { it.isTrending }
+                            _seasonal.value = cachedEntries.filter { it.isSeasonal }
+                            _popular.value = cachedEntries.filter { it.isPopular }
+                            _movies.value = cachedEntries.filter { it.mediaCategory.equals("MOVIE", ignoreCase = true) || it.format.equals("MOVIE", ignoreCase = true) }
+                            _webSeries.value = cachedEntries.filter { it.mediaCategory.equals("SERIES", ignoreCase = true) }
+                            _kdramas.value = cachedEntries.filter { it.mediaCategory.equals("KDRAMA", ignoreCase = true) }
+                            _animes.value = cachedEntries.filter { !it.mediaCategory.equals("MOVIE", ignoreCase = true) && !it.mediaCategory.equals("SERIES", ignoreCase = true) && !it.mediaCategory.equals("KDRAMA", ignoreCase = true) }
+                        }
+                    }
                     val firstErr = tabs.failedTabs.firstNotNullOfOrNull { it.error }
                         ?: com.example.data.remote.moviebox.MovieBoxHomeError("Content temporarily unavailable.", "HTTP_503", 503)
                     _errorMessage.value = firstErr.message
@@ -197,12 +236,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val mapped = com.example.data.remote.moviebox.MovieBoxHomeErrorMapper.mapException(t, true)
                 _allTabsFailed.value = true
                 _allTabsEmpty.value = false
-                _trending.value = emptyList()
-                _seasonal.value = emptyList()
-                _popular.value = emptyList()
-                _movies.value = emptyList()
-                _webSeries.value = emptyList()
-                _kdramas.value = emptyList()
+                if (!hasAnyCachedHomeContent()) {
+                    _trending.value = emptyList()
+                    _seasonal.value = emptyList()
+                    _popular.value = emptyList()
+                    _movies.value = emptyList()
+                    _webSeries.value = emptyList()
+                    _kdramas.value = emptyList()
+                }
                 _errorMessage.value = mapped.message
                 _errorDebugCode.value = mapped.debugCode
             } finally {

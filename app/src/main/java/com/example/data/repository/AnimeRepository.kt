@@ -12,6 +12,7 @@ import com.example.data.remote.moviebox.MovieBoxHomeTabsResult
 import com.example.data.remote.moviebox.MovieBoxProphecyApiService
 import com.example.data.remote.moviebox.MovieBoxTabOutcome
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import com.example.data.identity.CanonicalEpisodeCatalogBuilder
 import com.example.data.identity.CanonicalProviderCatalogResult
@@ -241,6 +242,19 @@ class AnimeRepository(
     fun observeKDramas(): Flow<List<AnimeEntry>> = animeDao.observeKDramas()
     fun observeMovies(): Flow<List<AnimeEntry>> = animeDao.observeMovies()
     fun observeWebSeries(): Flow<List<AnimeEntry>> = animeDao.observeWebSeries()
+
+    suspend fun getHomeCachedEntries(): List<AnimeEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            val all = mutableListOf<AnimeEntry>()
+            all += animeDao.observeTrending().first()
+            all += animeDao.observeSeasonal().first()
+            all += animeDao.observePopular().first()
+            all += animeDao.observeMovies().first()
+            all += animeDao.observeWebSeries().first()
+            all += animeDao.observeKDramas().first()
+            all.distinctBy { it.id }
+        }.getOrDefault(emptyList())
+    }
     fun observeAnimeById(id: String): Flow<AnimeEntry?> = animeDao.observeAnimeById(id)
     fun observeSeasons(animeId: String): Flow<List<SeasonEntry>> = episodeDao.observeSeasons(animeId)
     fun observeEpisodes(animeId: String, seasonNumber: Int): Flow<List<EpisodeEntry>> =
@@ -510,7 +524,7 @@ class AnimeRepository(
             val mbService = prophecyApi as? MovieBoxProphecyApiService
             val tabsResult: MovieBoxHomeTabsResult = if (mbService != null) {
                 try {
-                    withTimeout(28_000L) {
+                    withTimeout(45_000L) {
                         mbService.fetchHomeTabs(hasInternet = { hasInternetConnectivity() })
                     }
                 } catch (c: CancellationException) {

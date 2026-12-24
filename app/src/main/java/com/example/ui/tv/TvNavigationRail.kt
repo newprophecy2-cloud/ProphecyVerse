@@ -56,17 +56,20 @@ fun TvNavigationRail(
     navController: NavHostController,
     currentRoute: String?
 ) {
-    val items = listOf(
-        TvNavItem(Screen.Home.route, "Home", Icons.Default.Explore),
-        TvNavItem(Screen.Search.route, "Search", Icons.Default.Search),
-        TvNavItem(Screen.Originals.route, "Originals", Icons.Default.Movie),
-        TvNavItem(Screen.MusicSports.route, "Music & Sports", Icons.Default.MusicNote),
-        TvNavItem(Screen.Partners.route, "Partners", Icons.Default.Handshake),
-        TvNavItem(Screen.Downloads.route, "Downloads", Icons.Default.Download),
-        TvNavItem(Screen.History.route, "History", Icons.Default.History),
-        TvNavItem(Screen.Profile.route, "Profile", Icons.Default.Person),
-        TvNavItem(Screen.Settings.route, "Settings", Icons.Default.Settings)
-    )
+    val collabState by com.example.data.collab.PartnersCollabRepository.collabConfig.collectAsState()
+    val items = buildList {
+        add(TvNavItem(Screen.Home.route, "Home", Icons.Default.Explore))
+        add(TvNavItem(Screen.Search.route, "Search", Icons.Default.Search))
+        add(TvNavItem(Screen.Originals.route, "Originals", Icons.Default.Movie))
+        add(TvNavItem(Screen.MusicSports.route, "Music & Sports", Icons.Default.MusicNote))
+        if (collabState.isAuthorized && collabState.partnersSectionEnabled) {
+            add(TvNavItem(Screen.Partners.route, "Partners", Icons.Default.Handshake))
+        }
+        add(TvNavItem(Screen.Downloads.route, "Downloads", Icons.Default.Download))
+        add(TvNavItem(Screen.History.route, "History", Icons.Default.History))
+        add(TvNavItem(Screen.Profile.route, "Profile", Icons.Default.Person))
+        add(TvNavItem(Screen.Settings.route, "Settings", Icons.Default.Settings))
+    }
 
     val palette = com.example.ui.theme.LocalAppThemePalette.current
     androidx.compose.foundation.layout.Row(
